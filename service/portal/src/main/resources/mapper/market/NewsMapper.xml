@@ -20,6 +20,11 @@
     <!--
         수집 윈도우가 자동(전날 22:00~06:00)과 수동 트리거(현재 기준 8시간)로 다르므로
         전날 00:00 ~ 당일 24:00 이틀 범위로 두 경우 모두 커버 (스펙 2절)
+
+        provider IS NULL: news_article 에는 시장 기사(RSS)와 종목 기사(collector 의 Finnhub
+        수집, provider 가 채워진다)가 함께 쌓인다. 브리핑은 시황 요약의 근거가 된 시장 기사만
+        보여줘야 한다 — 조건이 없으면 최신 5건이 개별 종목 기사로 채워진다.
+        (아래 findByDateAndKeyword 는 종목 기사가 필요한 조회라 조건을 걸지 않는다.)
     -->
     <select id="findArticlesForBriefing" resultType="com.investment.analyzer.market_analyzer.domain.entity.news.NewsArticle">
         SELECT id
@@ -30,6 +35,7 @@
           FROM news_article
          WHERE published_at >= DATE_SUB(#{summaryDt}, INTERVAL 1 DAY)
            AND published_at &lt; DATE_ADD(#{summaryDt}, INTERVAL 1 DAY)
+           AND provider IS NULL
          ORDER BY published_at DESC
          LIMIT 5
     </select>

@@ -9,6 +9,10 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.io.Resource;
 
 import javax.sql.DataSource;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -67,5 +71,33 @@ class MapperXmlBindingTest {
                         "com.investment.portal.domain.repository.stock.StockPriceHistoryMapper.findPeriodLowDay",
                         "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.findByDateAndKeyword",
                         "com.investment.portal.domain.repository.stock.StockResolveMapper.findKoreanNameByTicker");
+    }
+
+    /**
+     * news_article 에는 시장 기사와 종목 기사(collector 의 Finnhub 수집)가 함께 쌓인다.
+     * 브리핑 조회에서 이 조건이 빠지면 오류 없이 "관련 기사"만 조용히 종목 기사로 바뀐다.
+     */
+    @Test
+    void 브리핑_기사_조회는_시장_기사만_고른다() throws Exception {
+        SqlSessionFactoryBean factoryBean = new SqlSessionFactoryBean();
+        factoryBean.setDataSource(mock(DataSource.class));
+        PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
+        factoryBean.setMapperLocations(resolver.getResources("classpath*:mapper/**/*.xml"));
+        factoryBean.setTypeAliasesPackage("com.investment");
+        Configuration config = factoryBean.getObject().getConfiguration();
+        String ns = "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.";
+
+        String briefingSql = config.getMappedStatement(ns + "findArticlesForBriefing")
+                .getBoundSql(LocalDate.of(2026, 12, 12)).getSql();
+        assertThat(briefingSql).contains("provider IS NULL");
+
+        // 종목·날짜 뉴스 검색은 종목 기사가 필요하다 — 같은 조건을 걸면 안 된다.
+        String keywordSql = config.getMappedStatement(ns + "findByDateAndKeyword")
+                .getBoundSql(Map.of(
+                        "date", LocalDate.of(2026, 12, 12),
+                        "closeAt", LocalDateTime.of(2026, 12, 13, 5, 0),
+                        "keywords", List.of("Apple")))
+                .getSql();
+        assertThat(keywordSql).doesNotContain("provider");
     }
 }
