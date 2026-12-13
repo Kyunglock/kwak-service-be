@@ -85,7 +85,7 @@ KWAKAI_MODEL=
 KWAKAI_VISION_MODEL=   # 이미지 추론용 (비우면 KWAKAI_MODEL 사용, 멀티모달이어야 함)
 
 # Internal
-SYSTEM_API_KEY=   # 크롤러 연동 시스템 키
+SYSTEM_API_KEY=   # 내부 시스템 키 (core ↔ ai, core ↔ collector)
 APP_FRONT_URL=
 ```
 
