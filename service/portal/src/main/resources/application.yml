@@ -67,7 +67,7 @@ trade:
       timeout-seconds: ${TRADE_EXTRACTION_N8N_TIMEOUT:360}
 
 system:
-  # survey-service의 SystemSurveyController(뉴스 크롤러 연동)가 사용하는 내부 시스템 API 키
+  # 내부 시스템 API 키 — portal 이 ai·collector 를 부를 때 X-System-Key 헤더로 보낸다
   api-key: ${SYSTEM_API_KEY}
 
 mybatis:

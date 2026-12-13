@@ -109,7 +109,7 @@ SP1에서 4개 서비스를 하나의 Spring Boot 앱으로 병합하되, **패�
 | 패키지                      | 옛 서비스       | 주요 기능                                                          |
 | --------------------------- | --------------- | ------------------------------------------------------------------ |
 | `com.investment.portal`     | portal          | 인증(카카오 OAuth·일반 로그인·게스트), 포트폴리오/아이템 CRUD, 거래내역, 실시간 주가, 배당, 인사이트, 활동/메뉴 로그 |
-| `com.investment.survey`     | survey-service  | 설문 CRUD·응답·통계, 공통코드, SystemSurveyController(뉴스 크롤러 연동, System API Key 인증) |
+| `com.investment.survey`     | survey-service  | 설문 CRUD·응답·통계, 공통코드 |
 | `com.investment.stockadvisor` | stock-advisor | 구루 포트폴리오·최근 활동, 다이버전스 감지, 투자성향 설문, 스케줄러 |
 | `com.investment.analyzer`   | market-analyzer | 시장 통계, 배당 히스토리, 포트폴리오 배당, 뉴스, 스케줄러          |
 
@@ -285,7 +285,7 @@ Caffeine 주가 캐시: 최대 5,000 종목, TTL 6시간 (Finnhub API 응답 보
 | `KAKAO_CLIENT_ID`, `KAKAO_SECRET`        | core        | 카카오 OAuth                              |
 | `NAVER_CLIENT_ID`, `NAVER_SECRET`        | core        | 네이버 OAuth                              |
 | `FINNHUB_API_KEY`                        | core        | 실시간 주가 API                           |
-| `SYSTEM_API_KEY`                         | core, ai    | 내부 시스템 API 키 (core↔ai, 크롤러↔survey) |
+| `SYSTEM_API_KEY`                         | core, ai    | 내부 시스템 API 키 (core↔ai, core↔collector) |
 | `AI_URI`                                 | core        | ai-app 주소 (기본 http://localhost:8090)  |
 | `CORE_URI`                               | gateway     | core 주소 (기본 http://localhost:8080)    |
 | `KWAKAI_BASE_URL`, `KWAKAI_MODEL`        | ai          | vLLM 서버 주소·모델 (기본 gemma4-31b)     |

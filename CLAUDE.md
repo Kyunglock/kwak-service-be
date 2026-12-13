@@ -23,7 +23,7 @@ inv-back/
 ```
 portal/          # 인증(카카오/네이버/게스트), 유저/닉네임, 포트폴리오, 거래내역,
                  # 실시간 주가(Finnhub), 배당, 종목운세(Fortune), RAG, 활동로그
-survey/          # 설문/MBTI (질문 코드, 응답, 통계, 뉴스 크롤러용 시스템 API)
+survey/          # 설문/MBTI (질문 코드, 응답, 통계)
 analyzer/        # market_analyzer — 시장 통계, 뉴스, 배당 이력, 스케줄러
 stockadvisor/    # 괴리율(Divergence), 구루 포트폴리오/최근활동, 유저 설문 연계
 ```
@@ -59,7 +59,7 @@ stockadvisor/    # 괴리율(Divergence), 구루 포트폴리오/최근활동, �
 - `KAKAO_CLIENT_ID`, `KAKAO_SECRET`, `NAVER_CLIENT_ID`, `NAVER_SECRET` — OAuth
 - `CORE_URI` — api-gateway → core(portal) 주소
 - `AI_URI` — core → ai 모듈 주소
-- `SYSTEM_API_KEY` — core ↔ ai 내부 인증(X-System-Key) 및 뉴스 크롤러 연동 키
+- `SYSTEM_API_KEY` — core ↔ ai, core ↔ collector 내부 인증(X-System-Key)
 - `KWAKAI_BASE_URL`, `KWAKAI_MODEL` — ai 모듈의 로컬 LLM (모든 추론이 여기로 간다)
 - `KWAKAI_VISION_MODEL` — 이미지 추론용 모델 (비우면 `KWAKAI_MODEL` 사용, 멀티모달 필요)
 - `KWAKAI_JSON_MODE` — vLLM guided decoding 사용 여부 (기본 false)
