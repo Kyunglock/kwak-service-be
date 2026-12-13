@@ -1,0 +1,61 @@
+name: Deploy
+
+# main 에 머지된 커밋을 운영 서버에 반영한다. 방식과 준비물은
+# kwak-service-infra 의 docs/DEPLOY.md 에 있다.
+#
+# ── 트리거 ────────────────────────────────────────────────────────────────────
+# main 에서 CI 가 성공하면 배포 job 이 만들어진다. Actions 탭의 Run workflow 로
+# 수동 배포도 된다. pull_request 트리거는 넣지 않는다.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 배포는 한 번에 하나만. 도는 중인 배포는 끊지 않고, 기다리는 배포는 최신 것만 남는다.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # - 저장소 변수 DEPLOY_ENABLED 가 true 일 때만 돈다. 러너를 등록하기 전에 켜면
+    #   job 이 러너를 기다리다 24시간 뒤 취소된다(예전 deploy.yml 이 그랬다).
+    # - 원본 저장소의 main push 로 돈 CI 가 성공했을 때만 (fork·PR 차단).
+    if: >-
+      github.repository == 'Kyunglock/kwak-service-be' &&
+      vars.DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    # 운영 맥에 설치한 self-hosted runner 에서 돈다. 서버에서 직접 배포하므로
+    # SSH 키 같은 시크릿이 필요 없다.
+    runs-on: [self-hosted, kwak-prod]
+    # 이 Environment 에 승인자를 걸어 두면 승인 버튼을 눌러야 배포된다. 없으면 바로 돈다.
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # CI 가 검사한 바로 그 커밋을 배포한다.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: PATH 설정
+        run: echo "/usr/local/bin:/opt/homebrew/bin" >> "$GITHUB_PATH"
+
+      # 실제 교체 절차(이미지 빌드 → 컨테이너 교체 → 확인)는 저장소에 두지 않고
+      # 운영 폴더의 deploy.sh 가 맡는다. 서버에만 있는 파일(.env, compose)을 그
+      # 스크립트가 다루기 때문이다. 여기서는 받은 소스의 위치를 넘겨 부르기만 한다.
+      - name: 배포
+        env:
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          DEPLOY_SOURCE="$GITHUB_WORKSPACE" "$HOME/srv/kwak-service/be/deploy.sh"
