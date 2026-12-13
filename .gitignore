@@ -30,6 +30,8 @@ tmp/
 
 # === Environment Files ===
 .env
+# 운영 맥에서 쓰는 시크릿 사본 (DB·JWT·OAuth·OpenAI 키). public 저장소라 절대 올리지 않는다.
+___.env
 *.properties.local
 *.yml.local
 
