@@ -2,6 +2,8 @@ package com.investment.portal.application.service.qa;
 
 import com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper;
 import com.investment.portal.application.dto.qa.MarketNewsRow;
+import com.investment.portal.application.dto.qa.SecFilingRow;
+import com.investment.portal.domain.repository.filing.SecFilingMapper;
 import com.investment.portal.domain.repository.stock.StockResolveMapper;
 import kwak.common.collector.CollectorGatewayClient;
 import lombok.RequiredArgsConstructor;
@@ -14,9 +16,11 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * 특정 종목·날짜의 뉴스를 찾는다. DB 키워드 매칭 우선 → 없으면 collector 온디맨드
- * 크롤링. 둘 다 없어도 예외를 던지지 않고 빈 목록을 돌려준다 — 뉴스가 없어도
- * 가격 사실 답변은 계속돼야 한다(MarketAnswerPrompt가 이 경우를 처리).
+ * 특정 종목·날짜의 뉴스와 공시를 찾는다.
+ *
+ * <p>뉴스는 종목 연결 기사(collector 의 Finnhub 수집) → DB 키워드 매칭 → collector
+ * 온디맨드 크롤링 순. 어디서도 못 찾아도 예외를 던지지 않고 빈 목록을 돌려준다 —
+ * 뉴스가 없어도 가격 사실 답변은 계속돼야 한다(MarketAnswerPrompt가 이 경우를 처리).
  */
 @Slf4j
 @Component
@@ -25,11 +29,20 @@ public class MarketNewsLookupService {
 
     private static final Pattern KR_TICKER = Pattern.compile("^\\d{6}\\.(KS|KQ|KX)$");
 
+    /** 종목 연결 기사는 키워드 매칭(5건)보다 정확해서 조금 넉넉히 받는다. */
+    static final int LINKED_NEWS_LIMIT = 8;
+
     private final NewsMapper newsMapper;
     private final CollectorGatewayClient collectorGatewayClient;
     private final StockResolveMapper stockResolveMapper;
+    private final SecFilingMapper secFilingMapper;
 
     public List<MarketNewsRow> findNewsForDate(String stockCd, String stockNm, LocalDate date) {
+        List<MarketNewsRow> linked = findLinkedNews(stockCd, date);
+        if (!linked.isEmpty()) {
+            return linked;
+        }
+
         String koreanName = stockResolveMapper.findKoreanNameByTicker(stockCd).orElse(null);
         List<String> keywords = NewsKeywords.build(stockNm, stockCd, koreanName);
 
@@ -58,6 +71,35 @@ public class MarketNewsLookupService {
         } catch (Exception e) {
             // collector 장애(타임아웃 포함)가 가격 답변까지 막으면 안 된다.
             log.warn("[MarketQuestion] 온디맨드 크롤링 실패 ({}, {}): {}", stockNm, date, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 종목의 그날 8-K 공시. 한국 종목은 SEC 에 공시하지 않으므로 빈 목록.
+     * 조회가 실패해도(테이블이 아직 없는 환경 등) 빈 목록 — 공시가 없다고 답변이 막히면 안 된다.
+     */
+    public List<SecFilingRow> findFilingsForDate(String stockCd, LocalDate date) {
+        if (KR_TICKER.matcher(stockCd).matches()) {
+            return List.of();
+        }
+        try {
+            return secFilingMapper.findByTickerAndDate(stockCd, date);
+        } catch (Exception e) {
+            log.warn("[MarketQuestion] 공시 조회 실패 ({}, {}): {}", stockCd, date, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** Finnhub 은 미국 종목만 수집하므로 한국 종목은 건너뛴다. */
+    private List<MarketNewsRow> findLinkedNews(String stockCd, LocalDate date) {
+        if (KR_TICKER.matcher(stockCd).matches()) {
+            return List.of();
+        }
+        try {
+            return newsMapper.findByDateAndTicker(date, closeAtKst(stockCd, date), stockCd, LINKED_NEWS_LIMIT);
+        } catch (Exception e) {
+            log.warn("[MarketQuestion] 종목 연결 기사 조회 실패 ({}, {}): {}", stockCd, date, e.getMessage());
             return List.of();
         }
     }

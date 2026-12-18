@@ -10,6 +10,7 @@ class QuestionTypeTest {
     void 정확한_값은_그대로_매핑된다() {
         assertThat(QuestionType.fromRaw("MAX_DROP_DAY")).isEqualTo(QuestionType.MAX_DROP_DAY);
         assertThat(QuestionType.fromRaw("DIVIDEND_SUMMARY")).isEqualTo(QuestionType.DIVIDEND_SUMMARY);
+        assertThat(QuestionType.fromRaw("DAY_NEWS")).isEqualTo(QuestionType.DAY_NEWS);
     }
 
     @Test

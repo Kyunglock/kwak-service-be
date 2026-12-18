@@ -65,4 +65,25 @@
          LIMIT 5
     </select>
 
+    <!--
+        종목과 연결된 기사(news_article_ticker, collector 의 Finnhub 수집이 채움).
+        기간·정렬은 findByDateAndKeyword 와 같다.
+    -->
+    <select id="findByDateAndTicker" resultType="com.investment.portal.application.dto.qa.MarketNewsRow">
+        SELECT a.id
+             , a.title
+             , a.content
+             , a.source
+             , a.url
+             , a.published_at
+          FROM news_article_ticker t
+          JOIN news_article a
+            ON a.id = t.article_id
+         WHERE t.ticker = #{ticker}
+           AND a.published_at >= DATE_SUB(#{date}, INTERVAL 1 DAY)
+           AND a.published_at &lt; DATE_ADD(#{date}, INTERVAL 2 DAY)
+         ORDER BY ABS(TIMESTAMPDIFF(MINUTE, a.published_at, #{closeAt}))
+         LIMIT #{limit}
+    </select>
+
 </mapper>

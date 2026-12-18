@@ -5,6 +5,7 @@ import com.investment.analyzer.market_analyzer.domain.repository.dividend.Divide
 import com.investment.portal.application.dto.qa.MarketNewsRow;
 import com.investment.portal.application.dto.qa.MarketQuestionRequest;
 import com.investment.portal.application.dto.qa.MarketQuestionResponse;
+import com.investment.portal.application.dto.qa.SecFilingRow;
 import com.investment.portal.application.dto.stock.StockPriceMoveRow;
 import com.investment.portal.application.service.trade.StockResolver;
 import com.investment.portal.domain.entity.history.stockPrice.StockPriceHistory;
@@ -21,12 +22,13 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * 고정 5개 질문 유형에 답한다. 로컬 LLM은 "의도 추출"과 "서술" 두 번만 부르고,
+ * 고정 6개 질문 유형에 답한다. 로컬 LLM은 "의도 추출"과 "서술" 두 번만 부르고,
  * 실제 수치는 전부 결정적인 매퍼 쿼리로 계산한다 — TradeCaptureServiceImpl 이
  * 매매기록 추출에서 LLM에게 숫자를 그대로 믿지 않는 것과 같은 이유다.
  */
@@ -36,6 +38,18 @@ import java.util.stream.Collectors;
 public class MarketQuestionServiceImpl implements MarketQuestionService {
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy년 M월 d일");
+    private static final DateTimeFormatter SOURCE_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    /** 기사 본문이 긴 경우(본문 보강된 시황 기사 등) 서술 프롬프트가 길어지지 않게 자른다. */
+    static final int NEWS_CONTENT_MAX_CHARS = 600;
+
+    static final String UNKNOWN_MESSAGE = """
+            질문을 이해하지 못했어요. 이렇게 물어봐 주세요.
+            · 애플 어제 무슨 일 있었어?
+            · 올해 애플이 가장 많이 하락한 날 무슨 일이 있었어?
+            · 테슬라 올해 수익률 얼마야?
+            · 엔비디아 올해 최고가는?
+            · 코카콜라 배당 이력 알려줘""";
 
     static final String ACTION_TYPE = "AI_QA_ASK";
     static final String TARGET_TYPE = "QUESTION_TYPE";
@@ -71,8 +85,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         QuestionType type = QuestionType.fromRaw(extracted.questionType());
 
         if (type == QuestionType.UNKNOWN) {
-            return softAnswer(null, QuestionType.UNKNOWN,
-                    "질문을 이해하지 못했어요. 예: '올해 애플이 가장 많이 하락한 날 무슨 일이 있었는지' 처럼 물어봐 주세요.");
+            return softAnswer(null, QuestionType.UNKNOWN, UNKNOWN_MESSAGE);
         }
 
         StockResolver.Resolution resolution = stockResolver.resolve(extracted.stockName(), null);
@@ -82,6 +95,11 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
         String stockCd = resolution.stockCd();
         String stockNm = resolution.stockNm();
+
+        if (type == QuestionType.DAY_NEWS) {
+            return answerDayNews(stockCd, stockNm, extracted.periodHint());
+        }
+
         PeriodHintResolver.DateRange range = periodHintResolver.resolve(extracted.periodHint());
 
         String facts = null;
@@ -134,16 +152,58 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             }
         }
 
-        String newsSection = "";
-        if (newsTargetDate != null) {
-            List<MarketNewsRow> news = marketNewsLookupService.findNewsForDate(stockCd, stockNm, newsTargetDate);
-            newsSection = newsFacts(news);
+        List<MarketNewsRow> news = newsTargetDate == null
+                ? List.of()
+                : marketNewsLookupService.findNewsForDate(stockCd, stockNm, newsTargetDate);
+
+        String userMessage = "FACTS:\n" + facts + section("NEWS", newsFacts(news));
+        return narrate(type, stockNm, userMessage, sources(news, List.of()));
+    }
+
+    /**
+     * 특정 하루의 소식. 그날 등락(시세가 있으면) + 그날 기사 + 그날 8-K 공시를 사실로 넘긴다.
+     * 셋 다 없으면 LLM 을 부르지 않는다 — 근거 없이 서술을 시키면 지어낼 여지만 남는다.
+     */
+    private MarketQuestionResponse answerDayNews(String stockCd, String stockNm, String dayHint) {
+        Optional<LocalDate> day = periodHintResolver.resolveDay(dayHint);
+        if (day.isEmpty()) {
+            return softAnswer(stockNm, QuestionType.DAY_NEWS,
+                    "어느 날의 소식인지 알려주세요. 예: '%s 어제 무슨 일 있었어?', '%s 12월 15일 왜 떨어졌어?'"
+                            .formatted(stockNm, stockNm));
+        }
+        LocalDate date = day.get();
+
+        // 시작일=종료일로 부르면 그날 하루의 전일 대비 등락이 나온다(LAG 은 기간 밖 전일까지 본다)
+        Optional<StockPriceMoveRow> move = stockPriceHistoryMapper.findMaxChangeDay(stockCd, date, date, "DROP");
+        List<MarketNewsRow> news = marketNewsLookupService.findNewsForDate(stockCd, stockNm, date);
+        List<SecFilingRow> filings = marketNewsLookupService.findFilingsForDate(stockCd, date);
+
+        if (move.isEmpty() && news.isEmpty() && filings.isEmpty()) {
+            return softAnswer(stockNm, QuestionType.DAY_NEWS,
+                    "%s의 %s 소식을 찾지 못했어요. 휴장일이었거나 아직 모인 기사가 없을 수 있어요."
+                            .formatted(stockNm, date.format(DATE_FMT)));
         }
 
-        String userMessage = "FACTS:\n" + facts + (newsSection.isBlank() ? "" : "\n\nNEWS:\n" + newsSection);
+        String facts = move
+                .map(m -> moveFacts(stockNm, m, direction(m.getChangePct())))
+                .orElseGet(() -> noTradeFacts(stockNm, date));
+        String userMessage = "FACTS:\n" + facts
+                + section("NEWS", newsFacts(news))
+                + section("FILINGS", filingFacts(filings));
+        return narrate(QuestionType.DAY_NEWS, stockNm, userMessage, sources(news, filings));
+    }
+
+    private MarketQuestionResponse narrate(QuestionType type, String stockNm, String userMessage,
+                                           List<MarketQuestionResponse.Source> sources) {
         String answer = askLlm(MarketAnswerPrompt.SYSTEM, userMessage);
-        return new MarketQuestionResponse(type.name(), stockNm,
-                answer == null || answer.isBlank() ? "지금은 답변을 만들지 못했어요. 잠시 후 다시 시도해 주세요." : answer.trim());
+        if (answer == null || answer.isBlank()) {
+            return softAnswer(stockNm, type, "지금은 답변을 만들지 못했어요. 잠시 후 다시 시도해 주세요.");
+        }
+        return new MarketQuestionResponse(type.name(), stockNm, answer.trim(), sources);
+    }
+
+    private static String section(String name, String body) {
+        return body == null || body.isBlank() ? "" : "\n\n" + name + ":\n" + body;
     }
 
     /** ai 모듈 호출 실패는 매매기록 추출과 동일하게 흡수하지 않고 503로 올린다 —
@@ -173,7 +233,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     }
 
     private MarketQuestionResponse softAnswer(String stockNm, QuestionType type, String answer) {
-        return new MarketQuestionResponse(type.name(), stockNm, answer);
+        return new MarketQuestionResponse(type.name(), stockNm, answer, List.of());
     }
 
     // ── 사실(facts) 조립 — 전부 순수 문자열 포맷팅, LLM 호출 없음 ──────────────────────
@@ -189,6 +249,19 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 """.formatted(
                 stockNm, row.getPriceDt().format(DATE_FMT), direction,
                 row.getPrevClose(), row.getClosePrice(), row.getChangePct());
+    }
+
+    private static String direction(BigDecimal changePct) {
+        int sign = changePct == null ? 0 : changePct.signum();
+        return sign > 0 ? "상승" : sign < 0 ? "하락" : "보합";
+    }
+
+    private String noTradeFacts(String stockNm, LocalDate date) {
+        return """
+                - 종목: %s
+                - 날짜: %s
+                - 시세: 이날 거래 기록이 없습니다 (휴장일이거나 아직 집계 전)
+                """.formatted(stockNm, date.format(DATE_FMT));
     }
 
     private String returnFacts(String stockNm, StockPriceHistory start, StockPriceHistory end) {
@@ -240,9 +313,56 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             }
             sb.append("\n");
             if (n.getContent() != null && !n.getContent().isBlank()) {
-                sb.append("   ").append(n.getContent()).append("\n");
+                sb.append("   ").append(abbreviate(n.getContent().strip(), NEWS_CONTENT_MAX_CHARS)).append("\n");
             }
         }
         return sb.toString();
+    }
+
+    private String filingFacts(List<SecFilingRow> filings) {
+        StringBuilder sb = new StringBuilder();
+        int i = 1;
+        for (SecFilingRow f : filings) {
+            sb.append(i++).append(". ").append(f.getForm() == null ? "8-K" : f.getForm());
+            if (f.getFiledDate() != null) {
+                sb.append(" (").append(f.getFiledDate().format(DATE_FMT)).append(" 접수)");
+            }
+            sb.append(": ").append(SecItemLabels.describe(f.getItems(), f.getEventType())).append("\n");
+        }
+        return sb.toString();
+    }
+
+    private List<MarketQuestionResponse.Source> sources(List<MarketNewsRow> news, List<SecFilingRow> filings) {
+        List<MarketQuestionResponse.Source> sources = new ArrayList<>();
+        for (MarketNewsRow n : news) {
+            if (n.getTitle() == null || n.getTitle().isBlank()) {
+                continue;
+            }
+            sources.add(new MarketQuestionResponse.Source(
+                    "NEWS", n.getTitle(), n.getSource(), safeUrl(n.getUrl()),
+                    n.getPublishedAt() == null ? null : n.getPublishedAt().format(SOURCE_TIME_FMT)));
+        }
+        for (SecFilingRow f : filings) {
+            String form = f.getForm() == null ? "8-K" : f.getForm();
+            sources.add(new MarketQuestionResponse.Source(
+                    "FILING", form + " · " + SecItemLabels.describe(f.getItems(), f.getEventType()), "SEC",
+                    safeUrl(f.getDocUrl()),
+                    f.getFiledDate() == null ? null : f.getFiledDate().toString()));
+        }
+        return sources;
+    }
+
+    /** 화면이 링크로 그대로 쓰므로 http(s) 만 내보낸다 (javascript: 등 차단). */
+    static String safeUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        String u = url.trim();
+        String lower = u.toLowerCase();
+        return lower.startsWith("https://") || lower.startsWith("http://") ? u : null;
+    }
+
+    private static String abbreviate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 }
