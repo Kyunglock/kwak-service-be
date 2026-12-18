@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.investment.portal.domain.repository.filing.SecFilingMapper">
+
+    <!--
+        sec_filing 과 tbl_companies.cik 는 collector 가 만든다(collector 의 sec_filings/store.py).
+        filed_date 는 미 동부 기준 접수일이라 미국 거래일 D 의 장 마감 뒤 공시도 D 로 잡힌다.
+    -->
+    <select id="findByTickerAndDate" resultType="com.investment.portal.application.dto.qa.SecFilingRow">
+        SELECT f.accession_no AS accessionNo
+             , f.form
+             , f.items
+             , f.event_type   AS eventType
+             , f.filed_date   AS filedDate
+             , f.doc_url      AS docUrl
+          FROM sec_filing f
+          JOIN tbl_companies c
+            ON c.cik = f.cik
+         WHERE c.ticker = #{ticker}
+           AND f.filed_date = #{date}
+         ORDER BY f.id
+         LIMIT 10
+    </select>
+
+</mapper>

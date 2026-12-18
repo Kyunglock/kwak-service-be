@@ -6,6 +6,7 @@ import com.investment.analyzer.market_analyzer.domain.repository.dividend.Divide
 import com.investment.portal.application.dto.qa.MarketNewsRow;
 import com.investment.portal.application.dto.qa.MarketQuestionRequest;
 import com.investment.portal.application.dto.qa.MarketQuestionResponse;
+import com.investment.portal.application.dto.qa.SecFilingRow;
 import com.investment.portal.application.dto.stock.StockPriceMoveRow;
 import com.investment.portal.application.service.trade.StockResolver;
 import com.investment.portal.domain.entity.history.stockPrice.StockPriceHistory;
@@ -25,6 +26,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -34,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -323,6 +326,135 @@ class MarketQuestionServiceTest {
         ActivityEvent event = publishedEvent();
         assertThat(event.targetId()).isEqualTo("FAILED");
         assertThat(event.detail()).isEqualTo("올해 애플 가장 하락한 날");
+    }
+
+    // ── DAY_NEWS ─────────────────────────────────────────────────────────────────
+
+    private static final LocalDate KST_TODAY = LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+
+    private void stubApple() {
+        when(stockResolver.resolve("애플", null))
+                .thenReturn(new StockResolver.Resolution("AAPL", "애플", List.of()));
+    }
+
+    @Test
+    void DAY_NEWS는_그날_등락_기사_공시를_사실로_넘기고_근거를_돌려준다() {
+        LocalDate yesterday = KST_TODAY.minusDays(1);
+        stubIntent("DAY_NEWS", "애플", "어제");
+        stubAnswer("어제 애플은 실적을 발표했고 주가는 2% 올랐어요.");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay("AAPL", yesterday, yesterday, "DROP"))
+                .thenReturn(Optional.of(StockPriceMoveRow.builder()
+                        .priceDt(yesterday)
+                        .prevClose(new BigDecimal("250.00")).closePrice(new BigDecimal("255.00"))
+                        .changePct(new BigDecimal("2.0000")).build()));
+        when(marketNewsLookupService.findNewsForDate("AAPL", "애플", yesterday))
+                .thenReturn(List.of(MarketNewsRow.builder()
+                        .title("Apple beats estimates").source("Reuters")
+                        .content("x".repeat(2000))
+                        .url("https://finnhub.io/api/news?id=1")
+                        .publishedAt(LocalDateTime.of(2026, 12, 18, 6, 30)).build()));
+        when(marketNewsLookupService.findFilingsForDate("AAPL", yesterday))
+                .thenReturn(List.of(SecFilingRow.builder()
+                        .form("8-K").items("2.02,9.01").eventType("EARNINGS")
+                        .filedDate(yesterday).docUrl("javascript:alert(1)").build()));
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 어제 무슨 일 있었어?"));
+
+        assertThat(res.questionType()).isEqualTo("DAY_NEWS");
+        assertThat(res.answer()).contains("실적");
+
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        assertThat(userMessage.getValue())
+                .contains("등락 방향: 상승")
+                .contains("NEWS:\n1. Apple beats estimates (Reuters)")
+                .contains("FILINGS:\n1. 8-K")
+                .contains("실적 발표, 재무제표·첨부 문서")
+                .doesNotContain("x".repeat(MarketQuestionServiceImpl.NEWS_CONTENT_MAX_CHARS + 1));
+
+        assertThat(res.sources()).hasSize(2);
+        assertThat(res.sources().get(0).kind()).isEqualTo("NEWS");
+        assertThat(res.sources().get(0).url()).isEqualTo("https://finnhub.io/api/news?id=1");
+        assertThat(res.sources().get(0).publishedAt()).isEqualTo("2026-12-18 06:30");
+        assertThat(res.sources().get(1).kind()).isEqualTo("FILING");
+        assertThat(res.sources().get(1).title()).isEqualTo("8-K · 실적 발표, 재무제표·첨부 문서");
+        assertThat(res.sources().get(1).url()).as("http(s) 가 아닌 주소는 내보내지 않는다").isNull();
+    }
+
+    @Test
+    void DAY_NEWS에서_그날_시세가_없어도_기사가_있으면_답한다() {
+        LocalDate yesterday = KST_TODAY.minusDays(1);
+        stubIntent("DAY_NEWS", "애플", "어제");
+        stubAnswer("이날은 거래가 없었지만 이런 소식이 있었어요.");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(marketNewsLookupService.findNewsForDate("AAPL", "애플", yesterday))
+                .thenReturn(List.of(MarketNewsRow.builder().title("Apple news").build()));
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        service.ask(USER, new MarketQuestionRequest("애플 어제 무슨 일 있었어?"));
+
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        assertThat(userMessage.getValue()).contains("이날 거래 기록이 없습니다").doesNotContain("FILINGS:");
+    }
+
+    @Test
+    void DAY_NEWS에서_시세_기사_공시가_모두_없으면_서술_LLM을_부르지_않는다() {
+        stubIntent("DAY_NEWS", "애플", "어제");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(marketNewsLookupService.findNewsForDate(any(), any(), any())).thenReturn(List.of());
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 어제 무슨 일 있었어?"));
+
+        assertThat(res.answer()).contains("소식을 찾지 못했어요");
+        assertThat(res.sources()).isEmpty();
+        verify(aiGatewayClient, never()).chat(eq(MarketAnswerPrompt.SYSTEM), anyString());
+    }
+
+    @Test
+    void DAY_NEWS에서_날짜를_모르면_아무것도_조회하지_않고_날짜를_묻는다() {
+        stubIntent("DAY_NEWS", "애플", "요즘");
+        stubApple();
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+
+        assertThat(res.questionType()).isEqualTo("DAY_NEWS");
+        assertThat(res.answer()).contains("어느 날의 소식인지");
+        verifyNoInteractions(stockPriceHistoryMapper, marketNewsLookupService);
+    }
+
+    @Test
+    void 최대_하락일_답변도_그날_기사를_근거로_돌려준다() {
+        stubIntent("MAX_DROP_DAY", "애플", "올해");
+        stubAnswer("하락했습니다.");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay(eq("AAPL"), any(), any(), eq("DROP")))
+                .thenReturn(Optional.of(StockPriceMoveRow.builder()
+                        .priceDt(LocalDate.of(2026, 3, 11))
+                        .prevClose(new BigDecimal("250")).closePrice(new BigDecimal("240"))
+                        .changePct(new BigDecimal("-4")).build()));
+        when(marketNewsLookupService.findNewsForDate(any(), any(), any()))
+                .thenReturn(List.of(MarketNewsRow.builder().title("Apple falls").source("CNBC")
+                        .url("https://cnbc.com/a").build()));
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("올해 애플 가장 많이 하락한 날"));
+
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::title).containsExactly("Apple falls");
+        verify(marketNewsLookupService, never()).findFilingsForDate(any(), any());
+    }
+
+    @Test
+    void 이해하지_못한_질문의_안내에_날짜_소식_예시가_있다() {
+        stubIntent("UNKNOWN", null, null);
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("오늘 날씨 어때"));
+
+        assertThat(res.answer()).contains("어제 무슨 일 있었어");
+        assertThat(res.sources()).isEmpty();
     }
 
     private StockPriceHistory priceRow(String stockCd, LocalDate dt, String close) {
