@@ -40,6 +40,9 @@ final class QuestionIntentExtractionPrompt {
               그대로 옮기세요. 날짜 계산은 하지 마세요 — YYYY-MM-DD 로 직접 바꾸려 하지 마세요.
               언급이 없으면 null.
             - 확신할 수 없는 값은 추측하지 말고 null 또는 "UNKNOWN" 으로 두세요.
+            - 입력이 "어제", "애플", "최근 3개월"처럼 종목이나 날짜·기간 조각뿐이면
+              questionType 은 "UNKNOWN" 으로 두고, 알아볼 수 있는 stockName / periodHint 는 채우세요.
+              (앞서 되물은 질문에 대한 짧은 답일 수 있습니다.)
 
             응답 형식:
             {

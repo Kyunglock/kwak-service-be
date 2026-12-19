@@ -4,6 +4,7 @@ import com.investment.analyzer.market_analyzer.domain.entity.dividend.DividendHi
 import com.investment.analyzer.market_analyzer.domain.repository.dividend.DividendHistoryMapper;
 import com.investment.portal.application.dto.qa.MarketNewsRow;
 import com.investment.portal.application.dto.qa.MarketQuestionRequest;
+import com.investment.portal.application.dto.qa.MarketQuestionFollowUp;
 import com.investment.portal.application.dto.qa.MarketQuestionResponse;
 import com.investment.portal.application.dto.qa.SecFilingRow;
 import com.investment.portal.application.dto.stock.StockPriceMoveRow;
@@ -80,8 +81,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     }
 
     private MarketQuestionResponse answer(MarketQuestionRequest request) {
-        ExtractedQuestionIntent extracted = intentParser.parse(
-                askLlm(QuestionIntentExtractionPrompt.SYSTEM, QuestionIntentExtractionPrompt.USER_PREFIX + request.text()));
+        ExtractedQuestionIntent extracted = mergeFollowUp(
+                intentParser.parse(askLlm(QuestionIntentExtractionPrompt.SYSTEM,
+                        QuestionIntentExtractionPrompt.USER_PREFIX + request.text())),
+                request.followUp());
         QuestionType type = QuestionType.fromRaw(extracted.questionType());
 
         if (type == QuestionType.UNKNOWN) {
@@ -90,14 +93,15 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
         StockResolver.Resolution resolution = stockResolver.resolve(extracted.stockName(), null);
         if (!resolution.isResolved()) {
-            return softAnswer(null, type, unresolvedStockMessage(extracted.stockName(), resolution.candidates()));
+            return reAsk(null, type, unresolvedStockMessage(extracted.stockName(), resolution.candidates()),
+                    MarketQuestionFollowUp.AWAITING_STOCK, extracted);
         }
 
         String stockCd = resolution.stockCd();
         String stockNm = resolution.stockNm();
 
         if (type == QuestionType.DAY_NEWS) {
-            return answerDayNews(stockCd, stockNm, extracted.periodHint());
+            return answerDayNews(stockCd, stockNm, extracted);
         }
 
         PeriodHintResolver.DateRange range = periodHintResolver.resolve(extracted.periodHint());
@@ -110,7 +114,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 Optional<StockPriceMoveRow> row =
                         stockPriceHistoryMapper.findMaxChangeDay(stockCd, range.start(), range.end(), "DROP");
                 if (row.isEmpty()) {
-                    return noPriceData(stockNm, type);
+                    return noPriceData(stockNm, type, extracted);
                 }
                 facts = moveFacts(stockNm, row.get(), "하락");
                 newsTargetDate = row.get().getPriceDt();
@@ -119,7 +123,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 Optional<StockPriceMoveRow> row =
                         stockPriceHistoryMapper.findMaxChangeDay(stockCd, range.start(), range.end(), "GAIN");
                 if (row.isEmpty()) {
-                    return noPriceData(stockNm, type);
+                    return noPriceData(stockNm, type, extracted);
                 }
                 facts = moveFacts(stockNm, row.get(), "상승");
                 newsTargetDate = row.get().getPriceDt();
@@ -128,7 +132,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 Optional<StockPriceHistory> startRow = stockPriceHistoryMapper.findClosestOnOrAfter(stockCd, range.start());
                 Optional<StockPriceHistory> endRow = stockPriceHistoryMapper.findClosestOnOrBefore(stockCd, range.end());
                 if (startRow.isEmpty() || endRow.isEmpty()) {
-                    return noPriceData(stockNm, type);
+                    return noPriceData(stockNm, type, extracted);
                 }
                 facts = returnFacts(stockNm, startRow.get(), endRow.get());
             }
@@ -136,7 +140,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 Optional<StockPriceHistory> high = stockPriceHistoryMapper.findPeriodHighDay(stockCd, range.start(), range.end());
                 Optional<StockPriceHistory> low = stockPriceHistoryMapper.findPeriodLowDay(stockCd, range.start(), range.end());
                 if (high.isEmpty() && low.isEmpty()) {
-                    return noPriceData(stockNm, type);
+                    return noPriceData(stockNm, type, extracted);
                 }
                 facts = highLowFacts(stockNm, high, low);
             }
@@ -164,12 +168,12 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
      * 특정 하루의 소식. 그날 등락(시세가 있으면) + 그날 기사 + 그날 8-K 공시를 사실로 넘긴다.
      * 셋 다 없으면 LLM 을 부르지 않는다 — 근거 없이 서술을 시키면 지어낼 여지만 남는다.
      */
-    private MarketQuestionResponse answerDayNews(String stockCd, String stockNm, String dayHint) {
-        Optional<LocalDate> day = periodHintResolver.resolveDay(dayHint);
+    private MarketQuestionResponse answerDayNews(String stockCd, String stockNm, ExtractedQuestionIntent extracted) {
+        Optional<LocalDate> day = periodHintResolver.resolveDay(extracted.periodHint());
         if (day.isEmpty()) {
-            return softAnswer(stockNm, QuestionType.DAY_NEWS,
-                    "어느 날의 소식인지 알려주세요. 예: '%s 어제 무슨 일 있었어?', '%s 12월 15일 왜 떨어졌어?'"
-                            .formatted(stockNm, stockNm));
+            return reAsk(stockNm, QuestionType.DAY_NEWS,
+                    "어느 날의 소식인지 알려주세요. 예: 어제, 12월 15일, 지난 금요일",
+                    MarketQuestionFollowUp.AWAITING_DATE, extracted);
         }
         LocalDate date = day.get();
 
@@ -227,9 +231,48 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         return "'%s'과 비슷한 종목이 여러 개예요: %s. 어느 종목인지 다시 말씀해 주세요.".formatted(stockName, names);
     }
 
-    private MarketQuestionResponse noPriceData(String stockNm, QuestionType type) {
-        return softAnswer(stockNm, type,
-                "%s 종목의 해당 기간 가격 데이터를 찾지 못했어요. 다른 기간으로 다시 물어봐 주세요.".formatted(stockNm));
+    private MarketQuestionResponse noPriceData(String stockNm, QuestionType type, ExtractedQuestionIntent extracted) {
+        return reAsk(stockNm, type,
+                "%s 종목의 해당 기간 가격 데이터를 찾지 못했어요. 다른 기간을 알려주세요. 예: 올해, 최근 3개월".formatted(stockNm),
+                MarketQuestionFollowUp.AWAITING_PERIOD, extracted);
+    }
+
+    /** 되묻기 — 다음 질문에서 이어 처리할 수 있게 지금까지 알아낸 의도를 followUp 에 싣는다. */
+    private MarketQuestionResponse reAsk(String stockNm, QuestionType type, String answer,
+                                         String awaiting, ExtractedQuestionIntent extracted) {
+        MarketQuestionFollowUp followUp = new MarketQuestionFollowUp(
+                awaiting, type.name(), extracted.stockName(), extracted.periodHint());
+        return new MarketQuestionResponse(type.name(), stockNm, answer, List.of(), followUp);
+    }
+
+    /**
+     * 되묻기에 대한 답을 앞 질문과 합친다.
+     * <ul>
+     *   <li>이번 입력이 UNKNOWN(조각뿐)이거나 앞과 같은 유형이면 — 빈 칸(종목·기간)만 앞 질문에서 채운다.</li>
+     *   <li>다른 유형의 새 질문이면 — 앞 질문을 버린다. 새 질문에 앞 종목이 섞이면 안 된다.</li>
+     * </ul>
+     * 이번 입력에 값이 있으면 그 값이 이긴다("애플 말고 테슬라").
+     */
+    static ExtractedQuestionIntent mergeFollowUp(ExtractedQuestionIntent now, MarketQuestionFollowUp previous) {
+        if (previous == null) {
+            return now;
+        }
+        QuestionType prevType = QuestionType.fromRaw(previous.questionType());
+        if (prevType == QuestionType.UNKNOWN) {
+            return now;
+        }
+        QuestionType nowType = QuestionType.fromRaw(now.questionType());
+        if (nowType != QuestionType.UNKNOWN && nowType != prevType) {
+            return now;
+        }
+        return new ExtractedQuestionIntent(
+                prevType.name(),
+                firstNonBlank(now.stockName(), previous.stockName()),
+                firstNonBlank(now.periodHint(), previous.periodHint()));
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        return a != null && !a.isBlank() ? a : (b == null || b.isBlank() ? null : b);
     }
 
     private MarketQuestionResponse softAnswer(String stockNm, QuestionType type, String answer) {
