@@ -70,6 +70,8 @@ class MapperXmlBindingTest {
                         "com.investment.portal.domain.repository.stock.StockPriceHistoryMapper.findPeriodHighDay",
                         "com.investment.portal.domain.repository.stock.StockPriceHistoryMapper.findPeriodLowDay",
                         "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.findByDateAndKeyword",
+                        "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.findByDateAndTicker",
+                        "com.investment.portal.domain.repository.filing.SecFilingMapper.findByTickerAndDate",
                         "com.investment.portal.domain.repository.stock.StockResolveMapper.findKoreanNameByTicker");
     }
 
@@ -99,5 +101,14 @@ class MapperXmlBindingTest {
                         "keywords", List.of("Apple")))
                 .getSql();
         assertThat(keywordSql).doesNotContain("provider");
+
+        String tickerSql = config.getMappedStatement(ns + "findByDateAndTicker")
+                .getBoundSql(Map.of(
+                        "date", LocalDate.of(2026, 12, 12),
+                        "closeAt", LocalDateTime.of(2026, 12, 13, 5, 0),
+                        "ticker", "AAPL",
+                        "limit", 8))
+                .getSql();
+        assertThat(tickerSql).contains("news_article_ticker").doesNotContain("provider");
     }
 }

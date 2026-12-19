@@ -31,4 +31,16 @@ public interface NewsMapper {
     List<MarketNewsRow> findByDateAndKeyword(@Param("date") LocalDate date,
                                              @Param("closeAt") LocalDateTime closeAt,
                                              @Param("keywords") List<String> keywords);
+
+    /**
+     * 종목과 연결된 기사(collector 가 Finnhub 수집 때 {@code news_article_ticker} 에 남긴 것)를
+     * {@link #findByDateAndKeyword} 와 같은 기간·정렬로 최대 limit 건.
+     *
+     * <p>종목명 LIKE 보다 정확하다 — 제목에 회사 이름이 없는 기사도 잡히고, 이름이 겹치는
+     * 다른 회사 기사는 빠진다.
+     */
+    List<MarketNewsRow> findByDateAndTicker(@Param("date") LocalDate date,
+                                            @Param("closeAt") LocalDateTime closeAt,
+                                            @Param("ticker") String ticker,
+                                            @Param("limit") int limit);
 }

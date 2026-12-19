@@ -2,6 +2,8 @@ package com.investment.portal.application.dto.qa;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.util.List;
+
 @Schema(description = "시황 질문 응답. answer 는 자연어 서술(JSON 아님)이다.")
 public record MarketQuestionResponse(
 
@@ -12,5 +14,31 @@ public record MarketQuestionResponse(
         String stockNm,
 
         @Schema(description = "자연어 답변")
-        String answer
-) {}
+        String answer,
+
+        @Schema(description = "답변의 근거(기사·공시). 근거 없이 답했으면 빈 목록")
+        List<Source> sources
+) {
+
+    public MarketQuestionResponse {
+        sources = sources == null ? List.of() : List.copyOf(sources);
+    }
+
+    @Schema(description = "답변 근거 한 건")
+    public record Source(
+            @Schema(description = "NEWS | FILING", example = "NEWS")
+            String kind,
+
+            @Schema(description = "제목", example = "Apple shares fall after earnings")
+            String title,
+
+            @Schema(description = "출처", example = "Reuters")
+            String source,
+
+            @Schema(description = "원문 주소. http(s) 가 아니면 null")
+            String url,
+
+            @Schema(description = "발행·접수 시각 (KST, 공시는 날짜만)", example = "2026-12-17 21:30")
+            String publishedAt
+    ) {}
+}

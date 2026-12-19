@@ -2,8 +2,13 @@ package com.investment.portal.application.service.qa;
 
 import org.springframework.stereotype.Component;
 
+import java.time.DateTimeException;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAdjusters;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,6 +27,15 @@ public class PeriodHintResolver {
     private static final Pattern YEARS = Pattern.compile("최근\\s*(\\d+)\\s*년");
     private static final Pattern MONTHS = Pattern.compile("최근\\s*(\\d+)\\s*개월");
     private static final Pattern DAYS = Pattern.compile("최근\\s*(\\d+)\\s*일");
+
+    // ── 하루 표현 (DAY_NEWS) ──
+    private static final Pattern FULL_DATE =
+            Pattern.compile("(\\d{4})\\s*[-./년]\\s*(\\d{1,2})\\s*[-./월]\\s*(\\d{1,2})");
+    private static final Pattern MONTH_DAY = Pattern.compile("(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일");
+    private static final Pattern SLASH_DATE = Pattern.compile("(?<![\\d/])(\\d{1,2})\\s*/\\s*(\\d{1,2})(?![\\d/])");
+    private static final Pattern DAYS_AGO = Pattern.compile("(\\d+)\\s*일\\s*전");
+    private static final Pattern WEEKDAY = Pattern.compile("(지난\\s*주|지난)?\\s*([월화수목금토일])요일");
+    private static final String WEEKDAY_CHARS = "월화수목금토일";
 
     public record DateRange(LocalDate start, LocalDate end) {}
 
@@ -55,5 +69,71 @@ public class PeriodHintResolver {
         }
 
         return new DateRange(today.minusYears(1), today);
+    }
+
+    /**
+     * "어제", "12월 15일" 같은 표현을 하루로 바꾼다. {@link #resolve}와 달리 모르면 넓게
+     * 잡지 않고 비운다 — "그날 무슨 일"에 엉뚱한 날을 골라 답하는 것보다 날짜를 되묻는
+     * 편이 낫다. 오늘 이후의 날짜도 비운다.
+     *
+     * <p>"어제"는 한국 날짜 기준이다. 미국 종목은 한국 아침에 끝난 장이 그 전날
+     * 날짜이므로, 한국 시각 오전에 묻는 "어제"가 곧 간밤에 끝난 미국 거래일이다.
+     */
+    public Optional<LocalDate> resolveDay(String hint) {
+        return resolveDay(hint, LocalDate.now(KST));
+    }
+
+    Optional<LocalDate> resolveDay(String hint, LocalDate today) {
+        if (hint == null || hint.isBlank()) {
+            return Optional.empty();
+        }
+        String h = hint.trim();
+        LocalDate day;
+        try {
+            day = parseDay(h, today);
+        } catch (DateTimeException e) {
+            return Optional.empty();   // "2월 30일" 같은 없는 날짜
+        }
+        if (day == null || day.isAfter(today)) {
+            return Optional.empty();
+        }
+        return Optional.of(day);
+    }
+
+    private LocalDate parseDay(String h, LocalDate today) {
+        Matcher m;
+        if ((m = FULL_DATE.matcher(h)).find()) {
+            return LocalDate.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
+        }
+        if ((m = MONTH_DAY.matcher(h)).find() || (m = SLASH_DATE.matcher(h)).find()) {
+            // 연도가 없으면 올해, 올해로 잡아 미래가 되면 작년 (12월에 묻는 "1월 3일"이 아니라 1월에 묻는 "12월 30일")
+            LocalDate d = LocalDate.of(today.getYear(), Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)));
+            return d.isAfter(today) ? d.minusYears(1) : d;
+        }
+        // "엊그제"는 "그제"를, "그저께"는 어느 쪽도 "어제"를 포함하지 않는다 — 그래도 그제 쪽을 먼저 본다
+        if (h.contains("그제") || h.contains("그저께")) {
+            return today.minusDays(2);
+        }
+        if (h.contains("어제")) {
+            return today.minusDays(1);
+        }
+        if (h.contains("오늘")) {
+            return today;
+        }
+        if ((m = DAYS_AGO.matcher(h)).find()) {
+            return today.minusDays(Long.parseLong(m.group(1)));
+        }
+        if ((m = WEEKDAY.matcher(h)).find()) {
+            DayOfWeek dow = DayOfWeek.of(WEEKDAY_CHARS.indexOf(m.group(2).charAt(0)) + 1);
+            String prefix = m.group(1);
+            if (prefix == null) {
+                return today.with(TemporalAdjusters.previousOrSame(dow));
+            }
+            if (prefix.contains("주")) {
+                return today.minusWeeks(1).with(ChronoField.DAY_OF_WEEK, dow.getValue());
+            }
+            return today.with(TemporalAdjusters.previous(dow));
+        }
+        return null;
     }
 }
