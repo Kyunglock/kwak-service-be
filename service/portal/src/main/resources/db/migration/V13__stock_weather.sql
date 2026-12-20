@@ -20,4 +20,4 @@ CREATE TABLE tbl_stock_weather (
  active_ticker VARCHAR(32) GENERATED ALWAYS AS (IF(finished_at IS NULL,ticker,NULL)) STORED,
  UNIQUE KEY uq_weather_active (player_key, active_ticker),
  KEY ix_weather_due (finished_at, target_day)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
