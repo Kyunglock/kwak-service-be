@@ -204,4 +204,38 @@ class MarketNewsLookupServiceTest {
 
         assertThat(svc().findNewsForDate("AAPL", "Apple Inc.", DATE)).isEmpty();
     }
+
+    // ── 최근 소식 검색 ────────────────────────────────────────────────────────
+
+    private static CollectorGatewayClient.SearchHit hit(String title) {
+        return new CollectorGatewayClient.SearchHit("NEWS", 1L, title, null, "Reuters", null,
+                "2026-12-18T06:30:00+09:00", List.of("AAPL"), null, null, 0.9);
+    }
+
+    @Test
+    void 최근_소식은_종목과_기간을_걸어_검색하고_제목_없는_결과는_뺀다() {
+        LocalDate from = LocalDate.of(2026, 12, 12);
+        LocalDate to = LocalDate.of(2026, 12, 18);
+        when(collectorGatewayClient.search(any())).thenReturn(List.of(hit("Apple unveils"), hit(" "), hit(null)));
+
+        List<CollectorGatewayClient.SearchHit> result = svc().searchStockNews("AAPL", "애플 요즘 무슨 일", from, to);
+
+        assertThat(result).extracting(CollectorGatewayClient.SearchHit::title).containsExactly("Apple unveils");
+        verify(collectorGatewayClient).search(new CollectorGatewayClient.SearchRequest(
+                "애플 요즘 무슨 일", List.of(), List.of("AAPL"), from, to, List.of(),
+                MarketNewsLookupService.SEARCH_LIMIT));
+    }
+
+    @Test
+    void 국내_종목은_검색하지_않는다() {
+        assertThat(svc().searchStockNews("005930.KS", "삼성전자 요즘", DATE, DATE)).isEmpty();
+        verifyNoInteractions(collectorGatewayClient);
+    }
+
+    @Test
+    void 검색이_실패하면_빈_목록() {
+        when(collectorGatewayClient.search(any())).thenThrow(new RuntimeException("503"));
+
+        assertThat(svc().searchStockNews("AAPL", "애플", DATE, DATE)).isEmpty();
+    }
 }
