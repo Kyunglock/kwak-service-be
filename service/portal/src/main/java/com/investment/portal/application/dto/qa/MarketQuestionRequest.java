@@ -1,6 +1,7 @@
 package com.investment.portal.application.dto.qa;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
@@ -11,5 +12,13 @@ public record MarketQuestionRequest(
                 requiredMode = Schema.RequiredMode.REQUIRED)
         @NotBlank(message = "질문 내용은 필수입니다")
         @Size(max = 500, message = "질문은 500자를 넘을 수 없습니다")
-        String text
-) {}
+        String text,
+
+        @Schema(description = "앞 응답에 followUp 이 왔으면 그대로 돌려보낸다. 짧은 답(\"어제\")을 앞 질문과 이어 처리한다")
+        @Valid
+        MarketQuestionFollowUp followUp
+) {
+    public MarketQuestionRequest(String text) {
+        this(text, null);
+    }
+}

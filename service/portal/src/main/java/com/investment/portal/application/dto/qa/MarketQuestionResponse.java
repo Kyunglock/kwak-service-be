@@ -17,11 +17,18 @@ public record MarketQuestionResponse(
         String answer,
 
         @Schema(description = "답변의 근거(기사·공시). 근거 없이 답했으면 빈 목록")
-        List<Source> sources
+        List<Source> sources,
+
+        @Schema(description = "정보가 모자라 되물을 때만 온다. 다음 질문 요청의 followUp 으로 돌려보낸다")
+        MarketQuestionFollowUp followUp
 ) {
 
     public MarketQuestionResponse {
         sources = sources == null ? List.of() : List.copyOf(sources);
+    }
+
+    public MarketQuestionResponse(String questionType, String stockNm, String answer, List<Source> sources) {
+        this(questionType, stockNm, answer, sources, null);
     }
 
     @Schema(description = "답변 근거 한 건")

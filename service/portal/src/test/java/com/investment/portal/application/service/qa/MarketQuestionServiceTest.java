@@ -5,6 +5,7 @@ import com.investment.analyzer.market_analyzer.domain.entity.dividend.DividendHi
 import com.investment.analyzer.market_analyzer.domain.repository.dividend.DividendHistoryMapper;
 import com.investment.portal.application.dto.qa.MarketNewsRow;
 import com.investment.portal.application.dto.qa.MarketQuestionRequest;
+import com.investment.portal.application.dto.qa.MarketQuestionFollowUp;
 import com.investment.portal.application.dto.qa.MarketQuestionResponse;
 import com.investment.portal.application.dto.qa.SecFilingRow;
 import com.investment.portal.application.dto.stock.StockPriceMoveRow;
@@ -455,6 +456,116 @@ class MarketQuestionServiceTest {
 
         assertThat(res.answer()).contains("어제 무슨 일 있었어");
         assertThat(res.sources()).isEmpty();
+    }
+
+    // ── 되묻기 이어받기(followUp) ──────────────────────────────────────────────────
+
+    @Test
+    void 날짜를_되물을_때_앞_질문의_의도를_followUp_에_싣는다() {
+        stubIntent("DAY_NEWS", "애플", "요즘");
+        stubApple();
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+
+        assertThat(res.followUp()).isEqualTo(new MarketQuestionFollowUp("DATE", "DAY_NEWS", "애플", "요즘"));
+    }
+
+    @Test
+    void 되물은_뒤_날짜만_답하면_앞_질문의_종목과_유형으로_이어서_답한다() {
+        LocalDate yesterday = KST_TODAY.minusDays(1);
+        // "어제" 한 마디는 분류기 입장에선 UNKNOWN 이고 periodHint 만 있다
+        stubIntent("UNKNOWN", null, "어제");
+        stubAnswer("어제 애플은 신제품을 발표했어요.");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(marketNewsLookupService.findNewsForDate("AAPL", "애플", yesterday))
+                .thenReturn(List.of(MarketNewsRow.builder().title("Apple unveils").build()));
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest(
+                "어제", new MarketQuestionFollowUp("DATE", "DAY_NEWS", "애플", "요즘")));
+
+        assertThat(res.questionType()).isEqualTo("DAY_NEWS");
+        assertThat(res.stockNm()).isEqualTo("애플");
+        assertThat(res.followUp()).isNull();
+        verify(marketNewsLookupService).findNewsForDate("AAPL", "애플", yesterday);
+    }
+
+    @Test
+    void 종목을_못_찾으면_STOCK_을_되묻고_다음_답의_종목으로_이어간다() {
+        stubIntent("PERIOD_RETURN", "애풀", "올해");
+        when(stockResolver.resolve("애풀", null)).thenReturn(new StockResolver.Resolution(null, null, List.of()));
+
+        MarketQuestionResponse first = service.ask(USER, new MarketQuestionRequest("애풀 올해 수익률"));
+
+        assertThat(first.followUp()).isEqualTo(new MarketQuestionFollowUp("STOCK", "PERIOD_RETURN", "애풀", "올해"));
+
+        stubIntent("UNKNOWN", "애플", null);
+        stubAnswer("올해 애플 수익률은 10%예요.");
+        stubApple();
+        when(stockPriceHistoryMapper.findClosestOnOrAfter(eq("AAPL"), any()))
+                .thenReturn(Optional.of(priceRow("AAPL", LocalDate.of(2026, 1, 2), "200")));
+        when(stockPriceHistoryMapper.findClosestOnOrBefore(eq("AAPL"), any()))
+                .thenReturn(Optional.of(priceRow("AAPL", LocalDate.of(2026, 12, 17), "220")));
+
+        MarketQuestionResponse second = service.ask(USER, new MarketQuestionRequest("애플", first.followUp()));
+
+        assertThat(second.questionType()).isEqualTo("PERIOD_RETURN");
+        assertThat(second.stockNm()).isEqualTo("애플");
+    }
+
+    @Test
+    void 가격_데이터가_없으면_PERIOD_를_되묻는다() {
+        stubIntent("MAX_DROP_DAY", "애플", "1990년");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 1990년 가장 많이 하락한 날"));
+
+        assertThat(res.followUp()).isEqualTo(new MarketQuestionFollowUp("PERIOD", "MAX_DROP_DAY", "애플", "1990년"));
+    }
+
+    @Test
+    void 되물은_뒤_다른_유형의_새_질문을_하면_앞_질문을_섞지_않는다() {
+        stubIntent("DIVIDEND_SUMMARY", "코카콜라", null);
+        when(stockResolver.resolve("코카콜라", null))
+                .thenReturn(new StockResolver.Resolution("KO", "코카콜라", List.of()));
+        when(dividendHistoryMapper.findRecentByStockCd("KO", 8)).thenReturn(List.of());
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest(
+                "코카콜라 배당 이력", new MarketQuestionFollowUp("DATE", "DAY_NEWS", "애플", "요즘")));
+
+        assertThat(res.questionType()).isEqualTo("DIVIDEND_SUMMARY");
+        assertThat(res.stockNm()).isEqualTo("코카콜라");
+    }
+
+    @Test
+    void 이해하지_못한_질문과_정상_답변에는_followUp_이_없다() {
+        stubIntent("UNKNOWN", null, null);
+
+        assertThat(service.ask(USER, new MarketQuestionRequest("오늘 날씨 어때")).followUp()).isNull();
+    }
+
+    @Test
+    void mergeFollowUp_규칙() {
+        MarketQuestionFollowUp prev = new MarketQuestionFollowUp("DATE", "DAY_NEWS", "애플", "요즘");
+
+        // 조각 답: 빈 칸만 앞에서 채우고, 이번 값이 이긴다
+        assertThat(MarketQuestionServiceImpl.mergeFollowUp(
+                new ExtractedQuestionIntent("UNKNOWN", null, "어제"), prev))
+                .isEqualTo(new ExtractedQuestionIntent("DAY_NEWS", "애플", "어제"));
+        // 같은 유형에 종목만 바꿈
+        assertThat(MarketQuestionServiceImpl.mergeFollowUp(
+                new ExtractedQuestionIntent("DAY_NEWS", "테슬라", null), prev))
+                .isEqualTo(new ExtractedQuestionIntent("DAY_NEWS", "테슬라", "요즘"));
+        // 다른 유형의 새 질문은 그대로
+        ExtractedQuestionIntent other = new ExtractedQuestionIntent("PERIOD_RETURN", null, "올해");
+        assertThat(MarketQuestionServiceImpl.mergeFollowUp(other, prev)).isSameAs(other);
+        // 앞 문맥이 없거나 유형이 엉터리면 그대로
+        ExtractedQuestionIntent now = new ExtractedQuestionIntent("UNKNOWN", null, "어제");
+        assertThat(MarketQuestionServiceImpl.mergeFollowUp(now, null)).isSameAs(now);
+        assertThat(MarketQuestionServiceImpl.mergeFollowUp(
+                now, new MarketQuestionFollowUp("DATE", "DROP TABLE", "애플", null))).isSameAs(now);
     }
 
     private StockPriceHistory priceRow(String stockCd, LocalDate dt, String close) {
