@@ -9,7 +9,7 @@ import java.util.stream.Collectors;
 import static com.investment.portal.weather.WeatherService.Entry;
 
 record WeatherBoard(List<Forecast> forecasts, List<Score> scores, Score best, Score worst) {
-    record Forecast(long id, long player, String name, boolean proxy, boolean canStop,
+    record Forecast(long id, long player, String name, boolean proxy, boolean mine, boolean canStop,
                     String ticker, String benchmark, String direction, String evidence,
                     LocalDate startDay, LocalDate targetDay, LocalDate baseDay, LocalDate quoteDay,
                     BigDecimal basePrice, BigDecimal baseIndex, BigDecimal price, BigDecimal indexValue,
@@ -38,7 +38,7 @@ record WeatherBoard(List<Forecast> forecasts, List<Score> scores, Score best, Sc
             excess = delta.scaleByPowerOfTen(2).divide(e.basePrice().multiply(e.baseIndex()), MathContext.DECIMAL64).doubleValue();
             if (e.finishedAt() != null) hit = e.direction().equals("UP") ? delta.signum() >= 0 : delta.signum() <= 0;
         }
-        return new Forecast(e.id(),player,name,proxy,owner && e.finishedAt() == null,e.ticker(),
+        return new Forecast(e.id(),player,name,proxy,owner && !proxy,owner && e.finishedAt() == null,e.ticker(),
                 WeatherQuotes.Market.of(e.ticker()).symbol,e.direction(),e.evidence(),e.startDay(),e.targetDay(),
                 e.baseDay(),e.quoteDay(),e.basePrice(),e.baseIndex(),e.price(),e.indexValue(),
                 stock,index,excess,hit,e.finishedAt(),e.reason());

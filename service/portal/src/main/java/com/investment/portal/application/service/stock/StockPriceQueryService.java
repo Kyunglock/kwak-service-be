@@ -131,4 +131,11 @@ public class StockPriceQueryService {
                 .updatedAt(history.getRegDt() != null ? history.getRegDt() : LocalDateTime.now())
                 .build();
     }
+
+    public record ClosePoint(String stockCd, java.time.LocalDate date, java.math.BigDecimal close) {}
+
+    public List<ClosePoint> chartPrices(List<String> codes) {
+        return stockPriceHistoryMapper.findChartPrices(codes, java.time.LocalDate.now().minusYears(1))
+                .stream().map(p -> new ClosePoint(p.getStockCd(), p.getPriceDt(), p.getClosePrice())).toList();
+    }
 }
