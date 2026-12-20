@@ -38,6 +38,14 @@ class WeatherTest {
         assertThat(WeatherBoard.forecast(row(3,"DOWN",103,105),1,"u",false).hit()).isTrue();
     }
 
+    @Test void settledForecastRetainsOwnershipWithoutGrantingStopPermission() {
+        var settled = row(1, "UP", 104, 100);
+        var owner = WeatherBoard.forecast(settled, 1, "u", false);
+        assertThat(owner.mine()).isTrue();
+        assertThat(owner.canStop()).isFalse();
+        assertThat(WeatherBoard.forecast(settled, 1, "other", true).mine()).isFalse();
+    }
+
     @Test void weeklyAndMonthlyRankingAndStreaks() {
         var rows = IntStream.rangeClosed(1,5).mapToObj(i -> row(i,"UP",i <= 3 ? 110 : 90,100)).toList();
         var board = WeatherBoard.build(rows,"u",false,day.plusDays(1),true);

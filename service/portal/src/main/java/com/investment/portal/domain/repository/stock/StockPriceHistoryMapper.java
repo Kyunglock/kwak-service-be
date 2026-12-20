@@ -13,6 +13,9 @@ import java.util.Optional;
 
 @Mapper
 public interface StockPriceHistoryMapper {
+    List<StockPriceHistory> findChartPrices(@Param("codes") List<String> codes,
+                                            @Param("start") LocalDate start);
+
 
     /**
      * 특정 종목의 가장 최근 종가 조회

@@ -252,4 +252,11 @@
         </foreach>
     </insert>
 
+    <select id="findChartPrices" resultType="StockPriceHistory">
+        SELECT stock_cd, price_dt, close_price
+        FROM tbl_stock_price_history
+        WHERE price_dt >= #{start} AND close_price IS NOT NULL AND stock_cd IN
+        <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>
+        ORDER BY stock_cd, price_dt
+    </select>
 </mapper>

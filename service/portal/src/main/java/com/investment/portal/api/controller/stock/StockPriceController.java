@@ -72,4 +72,12 @@ public class StockPriceController {
     public ResponseEntity<?> findAllWithLatestPrice() {
         return ResponseUtil.success(queryService.getAllWithLatestPrice());
     }
+
+    @GetMapping("/history/batch")
+    public ResponseEntity<?> history(@RequestParam("codes") java.util.List<String> codes) {
+        if (codes.isEmpty() || codes.size() > 50 || codes.stream().anyMatch(c -> c.isBlank() || c.length() > 40)) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ResponseUtil.success(queryService.chartPrices(codes));
+    }
 }
