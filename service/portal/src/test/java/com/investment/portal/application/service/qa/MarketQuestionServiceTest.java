@@ -15,6 +15,7 @@ import com.investment.portal.domain.repository.stock.StockPriceHistoryMapper;
 import com.investment.portal.domain.repository.stock.StockRef;
 import kwak.common.ai.AiGatewayClient;
 import kwak.common.application.event.ActivityEvent;
+import kwak.common.collector.CollectorGatewayClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -418,10 +419,10 @@ class MarketQuestionServiceTest {
 
     @Test
     void DAY_NEWS에서_날짜를_모르면_아무것도_조회하지_않고_날짜를_묻는다() {
-        stubIntent("DAY_NEWS", "애플", "요즘");
+        stubIntent("DAY_NEWS", "애플", "그날");
         stubApple();
 
-        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 그날 무슨 일 있었어?"));
 
         assertThat(res.questionType()).isEqualTo("DAY_NEWS");
         assertThat(res.answer()).contains("어느 날의 소식인지");
@@ -441,11 +442,126 @@ class MarketQuestionServiceTest {
         when(marketNewsLookupService.findNewsForDate(any(), any(), any()))
                 .thenReturn(List.of(MarketNewsRow.builder().title("Apple falls").source("CNBC")
                         .url("https://cnbc.com/a").build()));
+        when(marketNewsLookupService.findFilingsForDate("AAPL", LocalDate.of(2026, 3, 11)))
+                .thenReturn(List.of(SecFilingRow.builder().form("8-K").items("2.02").eventType("EARNINGS")
+                        .filedDate(LocalDate.of(2026, 3, 11)).docUrl("https://sec.gov/a").build()));
 
         MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("올해 애플 가장 많이 하락한 날"));
 
-        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::title).containsExactly("Apple falls");
-        verify(marketNewsLookupService, never()).findFilingsForDate(any(), any());
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::kind).containsExactly("NEWS", "FILING");
+        assertThat(res.sources().get(0).title()).isEqualTo("Apple falls");
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        assertThat(userMessage.getValue()).contains("FILINGS:").contains("2026년 3월 11일 접수");
+    }
+
+    // ── 최근 소식(STOCK_NEWS) ────────────────────────────────────────────────────
+
+    private static CollectorGatewayClient.SearchHit newsHit(String title, String publishedAt) {
+        return new CollectorGatewayClient.SearchHit("NEWS", 1L, title, title + " 요약", "Reuters",
+                "https://reuters.com/" + title.length(), publishedAt, List.of("AAPL"), null, null, 0.8);
+    }
+
+    @Test
+    void 최근_소식은_검색한_기사와_공시를_기간과_함께_넘긴다() {
+        stubIntent("STOCK_NEWS", "애플", "요즘");
+        stubAnswer("요즘 애플은 신제품과 실적 소식이 있었어요.");
+        stubApple();
+        CollectorGatewayClient.SearchHit filing = new CollectorGatewayClient.SearchHit("FILING", 9L,
+                "Apple Inc. 8-K: 실적 발표", null, "SEC", "https://sec.gov/f", "2026-12-17",
+                List.of("AAPL"), "EARNINGS", "8-K", 0.7);
+        when(marketNewsLookupService.searchStockNews(eq("AAPL"), anyString(), any(), any()))
+                .thenReturn(List.of(newsHit("Apple unveils", "2026-12-18T06:30:00+09:00"), filing));
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+
+        assertThat(res.questionType()).isEqualTo("STOCK_NEWS");
+        assertThat(res.answer()).contains("신제품");
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::kind).containsExactly("NEWS", "FILING");
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::publishedAt)
+                .containsExactly("2026-12-18 06:30", "2026-12-17");
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy년 M월 d일");
+        String period = KST_TODAY.minusDays(6).format(fmt) + " ~ " + KST_TODAY.format(fmt);
+        assertThat(userMessage.getValue())
+                .contains("- 기간: " + period)
+                .contains("NEWS:\n1. Apple unveils (Reuters, 2026-12-18 06:30)")
+                .contains("FILINGS:\n1. Apple Inc. 8-K: 실적 발표 (SEC, 2026-12-17)");
+        verify(marketNewsLookupService).searchStockNews("AAPL", "애플 요즘 무슨 일 있어?",
+                KST_TODAY.minusDays(6), KST_TODAY);
+        verify(marketNewsLookupService, never()).findNewsForDate(any(), any(), any());
+    }
+
+    @Test
+    void 질문에_종목명이_없으면_검색어_앞에_붙인다() {
+        stubIntent("STOCK_NEWS", "애플", null);
+        stubAnswer("답변");
+        stubApple();
+        when(marketNewsLookupService.searchStockNews(any(), anyString(), any(), any()))
+                .thenReturn(List.of(newsHit("Apple unveils", "2026-12-18T06:30:00+09:00")));
+
+        service.ask(USER, new MarketQuestionRequest("AAPL 요즘 왜 이렇게 떨어져?"));
+
+        verify(marketNewsLookupService).searchStockNews(eq("AAPL"), eq("애플 AAPL 요즘 왜 이렇게 떨어져?"), any(), any());
+    }
+
+    @Test
+    void 최근_소식_검색이_비면_기간_마지막_날_기사로_대신한다() {
+        stubIntent("STOCK_NEWS", "애플", "이번 주");
+        stubAnswer("오늘 애플은 이런 소식이 있었어요.");
+        stubApple();
+        when(marketNewsLookupService.searchStockNews(any(), any(), any(), any())).thenReturn(List.of());
+        when(marketNewsLookupService.findNewsForDate("AAPL", "애플", KST_TODAY))
+                .thenReturn(List.of(MarketNewsRow.builder().title("Apple today").source("CNBC").build()));
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 이번 주 소식"));
+
+        assertThat(res.questionType()).isEqualTo("STOCK_NEWS");
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::title).containsExactly("Apple today");
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        assertThat(userMessage.getValue()).contains("기간 전체에서는 찾지 못해");
+    }
+
+    @Test
+    void 최근_소식이_하나도_없으면_서술_LLM을_부르지_않는다() {
+        stubIntent("STOCK_NEWS", "애플", "요즘");
+        stubApple();
+        when(marketNewsLookupService.searchStockNews(any(), any(), any(), any())).thenReturn(List.of());
+        when(marketNewsLookupService.findNewsForDate(any(), any(), any())).thenReturn(List.of());
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+
+        assertThat(res.questionType()).isEqualTo("STOCK_NEWS");
+        assertThat(res.answer()).contains("소식을 찾지 못했어요");
+        assertThat(res.sources()).isEmpty();
+        verify(aiGatewayClient, never()).chat(eq(MarketAnswerPrompt.SYSTEM), anyString());
+    }
+
+    @Test
+    void 하루_소식으로_분류됐어도_요즘이면_되묻지_않고_최근_소식으로_답한다() {
+        stubIntent("DAY_NEWS", "애플", "요즘");
+        stubAnswer("요즘 애플은...");
+        stubApple();
+        when(marketNewsLookupService.searchStockNews(any(), any(), any(), any()))
+                .thenReturn(List.of(newsHit("Apple unveils", "2026-12-18T06:30:00+09:00")));
+
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+
+        assertThat(res.questionType()).isEqualTo("STOCK_NEWS");
+        assertThat(res.followUp()).isNull();
+        verifyNoInteractions(stockPriceHistoryMapper);
+    }
+
+    @Test
+    void 출처_시각은_KST_로_보여주고_날짜만_있으면_그대로_둔다() {
+        assertThat(MarketQuestionServiceImpl.displayTime("2026-12-17T21:30:00Z")).isEqualTo("2026-12-18 06:30");
+        assertThat(MarketQuestionServiceImpl.displayTime("2026-12-18T06:30:00+09:00")).isEqualTo("2026-12-18 06:30");
+        assertThat(MarketQuestionServiceImpl.displayTime("2026-12-17")).isEqualTo("2026-12-17");
+        assertThat(MarketQuestionServiceImpl.displayTime(null)).isNull();
     }
 
     @Test
@@ -455,6 +571,7 @@ class MarketQuestionServiceTest {
         MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("오늘 날씨 어때"));
 
         assertThat(res.answer()).contains("어제 무슨 일 있었어");
+        assertThat(res.answer()).contains("요즘 무슨 일 있어");
         assertThat(res.sources()).isEmpty();
     }
 
@@ -462,12 +579,12 @@ class MarketQuestionServiceTest {
 
     @Test
     void 날짜를_되물을_때_앞_질문의_의도를_followUp_에_싣는다() {
-        stubIntent("DAY_NEWS", "애플", "요즘");
+        stubIntent("DAY_NEWS", "애플", "그날");
         stubApple();
 
-        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 요즘 무슨 일 있어?"));
+        MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("애플 그날 무슨 일 있었어?"));
 
-        assertThat(res.followUp()).isEqualTo(new MarketQuestionFollowUp("DATE", "DAY_NEWS", "애플", "요즘"));
+        assertThat(res.followUp()).isEqualTo(new MarketQuestionFollowUp("DATE", "DAY_NEWS", "애플", "그날"));
     }
 
     @Test

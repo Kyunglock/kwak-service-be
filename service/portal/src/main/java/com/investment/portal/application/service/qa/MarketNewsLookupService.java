@@ -32,6 +32,9 @@ public class MarketNewsLookupService {
     /** 종목 연결 기사는 키워드 매칭(5건)보다 정확해서 조금 넉넉히 받는다. */
     static final int LINKED_NEWS_LIMIT = 8;
 
+    /** 최근 소식 검색에서 받는 건수. 서술 프롬프트에 그대로 들어가므로 많이 받지 않는다. */
+    static final int SEARCH_LIMIT = 8;
+
     private final NewsMapper newsMapper;
     private final CollectorGatewayClient collectorGatewayClient;
     private final StockResolveMapper stockResolveMapper;
@@ -87,6 +90,26 @@ public class MarketNewsLookupService {
             return secFilingMapper.findByTickerAndDate(stockCd, date);
         } catch (Exception e) {
             log.warn("[MarketQuestion] 공시 조회 실패 ({}, {}): {}", stockCd, date, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 기간 안의 종목 기사·공시를 collector 검색으로 찾는다 — 종목·기간으로 거른 뒤 질문과 가까운 순.
+     * 한국 종목은 수집 대상이 아니라 빈 목록. 검색이 꺼졌거나 실패해도 빈 목록 — 호출부가 대비 경로로 간다.
+     */
+    public List<CollectorGatewayClient.SearchHit> searchStockNews(
+            String stockCd, String question, LocalDate from, LocalDate to) {
+        if (KR_TICKER.matcher(stockCd).matches()) {
+            return List.of();
+        }
+        try {
+            List<CollectorGatewayClient.SearchHit> hits = collectorGatewayClient.search(
+                    new CollectorGatewayClient.SearchRequest(
+                            question, List.of(), List.of(stockCd), from, to, List.of(), SEARCH_LIMIT));
+            return hits.stream().filter(h -> h.title() != null && !h.title().isBlank()).toList();
+        } catch (Exception e) {
+            log.warn("[MarketQuestion] 뉴스·공시 검색 실패 ({}, {}~{}): {}", stockCd, from, to, e.getMessage());
             return List.of();
         }
     }

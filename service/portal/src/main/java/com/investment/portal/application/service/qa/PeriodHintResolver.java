@@ -34,6 +34,16 @@ public class PeriodHintResolver {
     private static final Pattern MONTH_DAY = Pattern.compile("(\\d{1,2})\\s*월\\s*(\\d{1,2})\\s*일");
     private static final Pattern SLASH_DATE = Pattern.compile("(?<![\\d/])(\\d{1,2})\\s*/\\s*(\\d{1,2})(?![\\d/])");
     private static final Pattern DAYS_AGO = Pattern.compile("(\\d+)\\s*일\\s*전");
+    /** "최근 소식"(STOCK_NEWS)의 기간 표현. 날짜를 콕 집지 않는 말들 */
+    private static final Pattern RECENT = Pattern.compile("요즘|요새|최근|근래|며칠|일주일|한\\s*주|이번\\s*주|지난\\s*주|이번\\s*달|지난\\s*달");
+    private static final Pattern THIS_WEEK = Pattern.compile("이번\\s*주");
+    private static final Pattern LAST_WEEK = Pattern.compile("지난\\s*주");
+    private static final Pattern THIS_MONTH = Pattern.compile("이번\\s*달");
+    private static final Pattern LAST_MONTH = Pattern.compile("지난\\s*달");
+
+    /** 최근 소식의 기본 기간: 오늘 포함 7일 */
+    static final int RECENT_DEFAULT_DAYS = 7;
+
     private static final Pattern WEEKDAY = Pattern.compile("(지난\\s*주|지난)?\\s*([월화수목금토일])요일");
     private static final String WEEKDAY_CHARS = "월화수목금토일";
 
@@ -79,6 +89,60 @@ public class PeriodHintResolver {
      * <p>"어제"는 한국 날짜 기준이다. 미국 종목은 한국 아침에 끝난 장이 그 전날
      * 날짜이므로, 한국 시각 오전에 묻는 "어제"가 곧 간밤에 끝난 미국 거래일이다.
      */
+    /**
+     * "최근 소식"의 기간. 기간 표현이 없거나 "요즘", "최근"이면 오늘 포함 7일.
+     * <ul>
+     *   <li>이번 주: 이번 주 월요일 ~ 오늘 / 지난주: 지난주 월~일</li>
+     *   <li>이번 달: 1일 ~ 오늘 / 지난달: 지난달 1일 ~ 말일</li>
+     *   <li>최근 N일 / N개월: {@link #resolve} 와 같게</li>
+     *   <li>"어제", "12월 15일"처럼 하루로 정해지면 그 하루</li>
+     * </ul>
+     */
+    public DateRange resolveRecent(String hint) {
+        return resolveRecent(hint, LocalDate.now(KST));
+    }
+
+    DateRange resolveRecent(String hint, LocalDate today) {
+        DateRange fallback = new DateRange(today.minusDays(RECENT_DEFAULT_DAYS - 1), today);
+        if (hint == null || hint.isBlank()) {
+            return fallback;
+        }
+        String h = hint.trim();
+        if (!WEEKDAY.matcher(h).find()) {
+            if (THIS_WEEK.matcher(h).find()) {
+                return new DateRange(today.with(DayOfWeek.MONDAY), today);
+            }
+            if (LAST_WEEK.matcher(h).find()) {
+                LocalDate monday = today.minusWeeks(1).with(DayOfWeek.MONDAY);
+                return new DateRange(monday, monday.plusDays(6));
+            }
+        }
+        if (THIS_MONTH.matcher(h).find()) {
+            return new DateRange(today.withDayOfMonth(1), today);
+        }
+        if (LAST_MONTH.matcher(h).find()) {
+            LocalDate first = today.minusMonths(1).withDayOfMonth(1);
+            return new DateRange(first, first.with(TemporalAdjusters.lastDayOfMonth()));
+        }
+        Matcher m;
+        if ((m = DAYS.matcher(h)).find()) {
+            return new DateRange(today.minusDays(Long.parseLong(m.group(1))), today);
+        }
+        if ((m = MONTHS.matcher(h)).find()) {
+            return new DateRange(today.minusMonths(Long.parseLong(m.group(1))), today);
+        }
+        Optional<LocalDate> day = resolveDay(h, today);
+        if (day.isPresent()) {
+            return new DateRange(day.get(), day.get());
+        }
+        return fallback;
+    }
+
+    /** 하루를 콕 집지 않는 "최근" 류 표현인가. "지난주 월요일"처럼 요일이 붙으면 하루라서 아니다. */
+    public boolean isRecentHint(String hint) {
+        return hint != null && RECENT.matcher(hint).find() && !WEEKDAY.matcher(hint).find();
+    }
+
     public Optional<LocalDate> resolveDay(String hint) {
         return resolveDay(hint, LocalDate.now(KST));
     }

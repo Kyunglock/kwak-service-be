@@ -26,6 +26,24 @@ public class CollectorGatewayClient {
     /** 온디맨드 크롤링 결과. found=false 면 articles 는 빈 목록. */
     public record CrawlResult(boolean found, List<CrawledArticle> articles, int savedCount) {}
 
+    /**
+     * 뉴스·공시 검색 조건 (collector {@code POST /internal/search}).
+     * query 가 비면 조건에 맞는 것을 최신순으로, 있으면 질문과 가까운 순으로 돌려준다.
+     * 날짜는 KST, 양끝 포함. eventTypes 는 공시에만 걸린다.
+     */
+    public record SearchRequest(String query, List<String> kinds, List<String> tickers,
+                                LocalDate dateFrom, LocalDate dateTo, List<String> eventTypes, int limit) {}
+
+    /**
+     * 검색 결과 한 건. kind 는 NEWS | FILING. publishedAt 은 기사면 KST ISO 시각
+     * (2026-12-18T06:30:00+09:00), 공시면 접수일(2026-12-17). score 는 조건만으로 찾으면 null.
+     */
+    public record SearchHit(String kind, Long id, String title, String summary, String source, String url,
+                            String publishedAt, List<String> tickers, String eventType, String form, Double score) {}
+
+    // 질문 임베딩 한 번 + 벡터 검색이라 보통 1초 안쪽. 임베딩 모델이 내려가 있다가 올라오는 경우를 감안한다.
+    private static final Duration SEARCH_TIMEOUT = Duration.ofSeconds(10);
+
     // 헤드리스 브라우저로 사이트 두 곳(Google News → Yahoo Finance)을 순서대로
     // 시도하므로 단발 API 호출보다 느리다. collector 쪽 사이트당 상한(15초) x 2에
     // 브라우저 기동 오버헤드를 더해 여유 있게 둔다.
@@ -82,5 +100,63 @@ public class CollectorGatewayClient {
         boolean found = Boolean.TRUE.equals(res.get("found"));
         int savedCount = res.get("savedCount") == null ? 0 : ((Number) res.get("savedCount")).intValue();
         return new CrawlResult(found, articles, savedCount);
+    }
+
+    /**
+     * collector 에 쌓인 종목 뉴스·SEC 공시를 검색한다.
+     *
+     * @throws RuntimeException 호출 실패(타임아웃, collector 쪽 503 — 검색이 꺼졌거나 임베딩·벡터 저장소 장애).
+     *     호출부가 "결과 없음"과 같게 흡수하고 대비 경로로 간다.
+     */
+    @SuppressWarnings("unchecked")
+    public List<SearchHit> search(SearchRequest request) {
+        Map<String, Object> body = new java.util.HashMap<>();
+        if (request.query() != null && !request.query().isBlank()) {
+            body.put("query", request.query());
+        }
+        body.put("kinds", request.kinds() == null ? List.of() : request.kinds());
+        body.put("tickers", request.tickers() == null ? List.of() : request.tickers());
+        body.put("eventTypes", request.eventTypes() == null ? List.of() : request.eventTypes());
+        if (request.dateFrom() != null) {
+            body.put("dateFrom", request.dateFrom().toString());
+        }
+        if (request.dateTo() != null) {
+            body.put("dateTo", request.dateTo().toString());
+        }
+        body.put("limit", request.limit());
+
+        Map<String, Object> res = webClient.post()
+                .uri("/internal/search")
+                .header("X-System-Key", systemKey)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body)
+                .retrieve()
+                .bodyToMono(Map.class)
+                .block(SEARCH_TIMEOUT);
+
+        if (res == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> results = (List<Map<String, Object>>) res.getOrDefault("results", List.of());
+        return results.stream().map(CollectorGatewayClient::toHit).toList();
+    }
+
+    static SearchHit toHit(Map<String, Object> r) {
+        return new SearchHit(
+                str(r.get("kind")),
+                r.get("id") instanceof Number n ? n.longValue() : null,
+                str(r.get("title")),
+                str(r.get("summary")),
+                str(r.get("source")),
+                str(r.get("url")),
+                str(r.get("publishedAt")),
+                r.get("tickers") instanceof List<?> l ? l.stream().map(String::valueOf).toList() : List.of(),
+                str(r.get("eventType")),
+                str(r.get("form")),
+                r.get("score") instanceof Number s ? s.doubleValue() : null);
+    }
+
+    private static String str(Object o) {
+        return o == null ? null : String.valueOf(o);
     }
 }

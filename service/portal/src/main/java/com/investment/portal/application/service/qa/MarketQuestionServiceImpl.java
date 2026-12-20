@@ -14,6 +14,7 @@ import com.investment.portal.domain.repository.stock.StockPriceHistoryMapper;
 import com.investment.portal.domain.repository.stock.StockRef;
 import kwak.common.ai.AiGatewayClient;
 import kwak.common.application.event.ActivityEvent;
+import kwak.common.collector.CollectorGatewayClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -22,14 +23,18 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
- * 고정 6개 질문 유형에 답한다. 로컬 LLM은 "의도 추출"과 "서술" 두 번만 부르고,
+ * 고정 7개 질문 유형에 답한다. 로컬 LLM은 "의도 추출"과 "서술" 두 번만 부르고,
  * 실제 수치는 전부 결정적인 매퍼 쿼리로 계산한다 — TradeCaptureServiceImpl 이
  * 매매기록 추출에서 LLM에게 숫자를 그대로 믿지 않는 것과 같은 이유다.
  */
@@ -38,6 +43,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class MarketQuestionServiceImpl implements MarketQuestionService {
 
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy년 M월 d일");
     private static final DateTimeFormatter SOURCE_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
@@ -46,6 +52,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
     static final String UNKNOWN_MESSAGE = """
             질문을 이해하지 못했어요. 이렇게 물어봐 주세요.
+            · 엔비디아 요즘 무슨 일 있어?
             · 애플 어제 무슨 일 있었어?
             · 올해 애플이 가장 많이 하락한 날 무슨 일이 있었어?
             · 테슬라 올해 수익률 얼마야?
@@ -101,7 +108,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         String stockNm = resolution.stockNm();
 
         if (type == QuestionType.DAY_NEWS) {
-            return answerDayNews(stockCd, stockNm, extracted);
+            return answerDayNews(stockCd, stockNm, extracted, request.text());
+        }
+        if (type == QuestionType.STOCK_NEWS) {
+            return answerStockNews(stockCd, stockNm, extracted.periodHint(), request.text());
         }
 
         PeriodHintResolver.DateRange range = periodHintResolver.resolve(extracted.periodHint());
@@ -159,17 +169,28 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         List<MarketNewsRow> news = newsTargetDate == null
                 ? List.of()
                 : marketNewsLookupService.findNewsForDate(stockCd, stockNm, newsTargetDate);
+        // 최대 하락·상승일에는 그날 공시도 근거로 쓴다 (실적 발표 다음 날 급락 등)
+        List<SecFilingRow> filings = newsTargetDate == null
+                ? List.of()
+                : marketNewsLookupService.findFilingsForDate(stockCd, newsTargetDate);
 
-        String userMessage = "FACTS:\n" + facts + section("NEWS", newsFacts(news));
-        return narrate(type, stockNm, userMessage, sources(news, List.of()));
+        String userMessage = "FACTS:\n" + facts
+                + section("NEWS", newsFacts(news))
+                + section("FILINGS", filingFacts(filings));
+        return narrate(type, stockNm, userMessage, sources(news, filings));
     }
 
     /**
      * 특정 하루의 소식. 그날 등락(시세가 있으면) + 그날 기사 + 그날 8-K 공시를 사실로 넘긴다.
      * 셋 다 없으면 LLM 을 부르지 않는다 — 근거 없이 서술을 시키면 지어낼 여지만 남는다.
      */
-    private MarketQuestionResponse answerDayNews(String stockCd, String stockNm, ExtractedQuestionIntent extracted) {
+    private MarketQuestionResponse answerDayNews(String stockCd, String stockNm, ExtractedQuestionIntent extracted,
+                                                 String question) {
         Optional<LocalDate> day = periodHintResolver.resolveDay(extracted.periodHint());
+        if (day.isEmpty() && periodHintResolver.isRecentHint(extracted.periodHint())) {
+            // "요즘", "이번 주"를 하루 질문으로 분류한 경우 — 되묻지 않고 최근 소식으로 답한다
+            return answerStockNews(stockCd, stockNm, extracted.periodHint(), question);
+        }
         if (day.isEmpty()) {
             return reAsk(stockNm, QuestionType.DAY_NEWS,
                     "어느 날의 소식인지 알려주세요. 예: 어제, 12월 15일, 지난 금요일",
@@ -195,6 +216,44 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 + section("NEWS", newsFacts(news))
                 + section("FILINGS", filingFacts(filings));
         return narrate(QuestionType.DAY_NEWS, stockNm, userMessage, sources(news, filings));
+    }
+
+    /**
+     * 최근 소식. 기간(기본 최근 7일) 안의 기사·공시를 collector 검색으로 종목·기간을 걸어 찾고,
+     * 질문과 가까운 순 상위 몇 건을 근거로 서술한다.
+     * 검색이 비거나 실패하면(한국 종목, 색인 시작일 이전 기간, collector 장애) 기간 마지막 날의
+     * 기사·공시를 기존 경로(종목 연결 → 키워드 → 즉석 수집)로 찾는다. 그래도 없으면 LLM 을 부르지 않는다.
+     */
+    private MarketQuestionResponse answerStockNews(String stockCd, String stockNm, String periodHint, String question) {
+        PeriodHintResolver.DateRange range = periodHintResolver.resolveRecent(periodHint);
+        String period = range.start().equals(range.end())
+                ? range.start().format(DATE_FMT)
+                : range.start().format(DATE_FMT) + " ~ " + range.end().format(DATE_FMT);
+        String query = question == null || question.contains(stockNm) ? question : stockNm + " " + question;
+
+        List<CollectorGatewayClient.SearchHit> hits =
+                marketNewsLookupService.searchStockNews(stockCd, query, range.start(), range.end());
+        if (!hits.isEmpty()) {
+            List<CollectorGatewayClient.SearchHit> newsHits = hits.stream().filter(h -> !"FILING".equals(h.kind())).toList();
+            List<CollectorGatewayClient.SearchHit> filingHits = hits.stream().filter(h -> "FILING".equals(h.kind())).toList();
+            String userMessage = "FACTS:\n" + periodFacts(stockNm, period)
+                    + section("NEWS", hitFacts(newsHits))
+                    + section("FILINGS", hitFacts(filingHits));
+            return narrate(QuestionType.STOCK_NEWS, stockNm, userMessage, hitSources(hits));
+        }
+
+        LocalDate lastDay = range.end();
+        List<MarketNewsRow> news = marketNewsLookupService.findNewsForDate(stockCd, stockNm, lastDay);
+        List<SecFilingRow> filings = marketNewsLookupService.findFilingsForDate(stockCd, lastDay);
+        if (news.isEmpty() && filings.isEmpty()) {
+            return softAnswer(stockNm, QuestionType.STOCK_NEWS,
+                    "%s의 %s 소식을 찾지 못했어요. 아직 모인 기사가 없을 수 있어요.".formatted(stockNm, period));
+        }
+        String userMessage = "FACTS:\n" + periodFacts(stockNm, period)
+                + "- 참고: 기간 전체에서는 찾지 못해 " + lastDay.format(DATE_FMT) + " 하루의 기사·공시만 모았습니다\n"
+                + section("NEWS", newsFacts(news))
+                + section("FILINGS", filingFacts(filings));
+        return narrate(QuestionType.STOCK_NEWS, stockNm, userMessage, sources(news, filings));
     }
 
     private MarketQuestionResponse narrate(QuestionType type, String stockNm, String userMessage,
@@ -341,6 +400,52 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             sb.append("  · ").append(d.getExDate().format(DATE_FMT)).append(": ").append(d.getDividend()).append("\n");
         }
         return sb.toString();
+    }
+
+    private String periodFacts(String stockNm, String period) {
+        return "- 종목: " + stockNm + "\n- 기간: " + period + "\n";
+    }
+
+    /** 검색 결과를 서술 프롬프트용 목록으로. 공시 제목에는 이미 종목·서식·항목 이름이 들어 있다. */
+    private String hitFacts(List<CollectorGatewayClient.SearchHit> hits) {
+        StringBuilder sb = new StringBuilder();
+        int i = 1;
+        for (CollectorGatewayClient.SearchHit h : hits) {
+            sb.append(i++).append(". ").append(h.title());
+            String when = displayTime(h.publishedAt());
+            String meta = String.join(", ", Stream.of(h.source(), when)
+                    .filter(x -> x != null && !x.isBlank()).toList());
+            if (!meta.isEmpty()) {
+                sb.append(" (").append(meta).append(")");
+            }
+            sb.append("\n");
+            if (h.summary() != null && !h.summary().isBlank()) {
+                sb.append("   ").append(abbreviate(h.summary().strip(), NEWS_CONTENT_MAX_CHARS)).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private List<MarketQuestionResponse.Source> hitSources(List<CollectorGatewayClient.SearchHit> hits) {
+        return hits.stream()
+                .map(h -> new MarketQuestionResponse.Source(
+                        "FILING".equals(h.kind()) ? "FILING" : "NEWS",
+                        h.title(), h.source(), safeUrl(h.url()), displayTime(h.publishedAt())))
+                .toList();
+    }
+
+    /** "2026-12-18T06:30:00+09:00" → "2026-12-18 06:30" (KST). 날짜만 있으면(공시 접수일) 그대로. */
+    static String displayTime(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(raw)
+                    .atZoneSameInstant(KST)
+                    .format(SOURCE_TIME_FMT);
+        } catch (DateTimeParseException e) {
+            return raw;
+        }
     }
 
     private String newsFacts(List<MarketNewsRow> news) {

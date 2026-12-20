@@ -11,6 +11,7 @@ class QuestionTypeTest {
         assertThat(QuestionType.fromRaw("MAX_DROP_DAY")).isEqualTo(QuestionType.MAX_DROP_DAY);
         assertThat(QuestionType.fromRaw("DIVIDEND_SUMMARY")).isEqualTo(QuestionType.DIVIDEND_SUMMARY);
         assertThat(QuestionType.fromRaw("DAY_NEWS")).isEqualTo(QuestionType.DAY_NEWS);
+        assertThat(QuestionType.fromRaw("STOCK_NEWS")).isEqualTo(QuestionType.STOCK_NEWS);
     }
 
     @Test
