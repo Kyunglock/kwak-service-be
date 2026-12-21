@@ -39,8 +39,18 @@ class NewsServiceTest {
     }
 
     @Test
+    void 과거_조회는_최신_브리핑_캐시와_분리한다() {
+        when(newsMapper.findLatestSummary(null)).thenReturn(Optional.of(summary()));
+        assertThat(service.getMarketBriefing()).isNotNull();
+        assertThat(service.getMarketBriefing(DT.minusDays(1))).isNull();
+        verify(newsMapper).findLatestSummary(DT.minusDays(1));
+        assertThat(service.getMarketBriefing().summaryDt()).isEqualTo(DT);
+        verify(newsMapper).findLatestSummary(null);
+    }
+
+    @Test
     void 요약과_기사를_조합해_반환한다() {
-        when(newsMapper.findLatestSummary()).thenReturn(Optional.of(summary()));
+        when(newsMapper.findLatestSummary(null)).thenReturn(Optional.of(summary()));
         when(newsMapper.findArticlesForBriefing(DT)).thenReturn(List.of(article("Fed rate")));
 
         MarketBriefingResponse res = service.getMarketBriefing();
@@ -53,7 +63,7 @@ class NewsServiceTest {
 
     @Test
     void 요약이_없으면_null을_반환하고_기사는_조회하지_않는다() {
-        when(newsMapper.findLatestSummary()).thenReturn(Optional.empty());
+        when(newsMapper.findLatestSummary(null)).thenReturn(Optional.empty());
 
         assertThat(service.getMarketBriefing()).isNull();
         verify(newsMapper, never()).findArticlesForBriefing(any());
@@ -61,22 +71,22 @@ class NewsServiceTest {
 
     @Test
     void 캐시_TTL_내_재호출은_매퍼를_다시_조회하지_않는다() {
-        when(newsMapper.findLatestSummary()).thenReturn(Optional.of(summary()));
+        when(newsMapper.findLatestSummary(null)).thenReturn(Optional.of(summary()));
         when(newsMapper.findArticlesForBriefing(DT)).thenReturn(List.of());
 
         service.getMarketBriefing();
         service.getMarketBriefing();
 
-        verify(newsMapper, times(1)).findLatestSummary();
+        verify(newsMapper, times(1)).findLatestSummary(null);
     }
 
     @Test
     void 요약_없음_결과도_캐시되어_반복_조회하지_않는다() {
-        when(newsMapper.findLatestSummary()).thenReturn(Optional.empty());
+        when(newsMapper.findLatestSummary(null)).thenReturn(Optional.empty());
 
         service.getMarketBriefing();
         service.getMarketBriefing();
 
-        verify(newsMapper, times(1)).findLatestSummary();
+        verify(newsMapper, times(1)).findLatestSummary(null);
     }
 }

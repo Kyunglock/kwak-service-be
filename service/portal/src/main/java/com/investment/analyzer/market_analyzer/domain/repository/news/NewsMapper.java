@@ -15,8 +15,11 @@ import com.investment.portal.application.dto.qa.MarketNewsRow;
 @Mapper
 public interface NewsMapper {
 
-    /** 가장 최근 시황 요약 1건 (주말/휴장일에는 지난 거래일 요약) */
-    Optional<MarketSummary> findLatestSummary();
+    /** 기준일(없으면 전체)까지 가장 최근 시황 요약 1건 (주말/휴장일에는 지난 거래일 요약) */
+    Optional<MarketSummary> findLatestSummary(@Param("asOf") LocalDate asOf);
+
+    /** 저장된 종목 요약과 생성에 사용한 기사 1~2건. content에는 공통 요약이 들어간다. */
+    List<MarketNewsRow> findDailySummary(@Param("ticker") String ticker, @Param("date") LocalDate date);
 
     /** summary_dt 전날 00:00 ~ 당일 24:00(미포함) 발행 기사, 최신순 최대 5건 */
     List<NewsArticle> findArticlesForBriefing(LocalDate summaryDt);

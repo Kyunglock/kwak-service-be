@@ -80,7 +80,7 @@ class MapperXmlBindingTest {
      * 브리핑 조회에서 이 조건이 빠지면 오류 없이 "관련 기사"만 조용히 종목 기사로 바뀐다.
      */
     @Test
-    void 브리핑_기사_조회는_시장_기사만_고른다() throws Exception {
+    void 브리핑은_기준일까지만_조회하고_시장_기사만_고른다() throws Exception {
         SqlSessionFactoryBean factoryBean = new SqlSessionFactoryBean();
         factoryBean.setDataSource(mock(DataSource.class));
         PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
@@ -88,6 +88,16 @@ class MapperXmlBindingTest {
         factoryBean.setTypeAliasesPackage("com.investment");
         Configuration config = factoryBean.getObject().getConfiguration();
         String ns = "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.";
+
+        var summary = config.getMappedStatement(ns + "findLatestSummary");
+        assertThat(summary.getBoundSql(Map.of("asOf", LocalDate.of(2026, 12, 12))).getSql())
+                .contains("summary_dt <= ?", "ORDER BY summary_dt DESC", "LIMIT 1");
+        assertThat(summary.getBoundSql(java.util.Collections.singletonMap("asOf", null)).getSql())
+                .doesNotContain("summary_dt <=");
+
+        String dailySql = config.getMappedStatement(ns + "findDailySummary")
+                .getBoundSql(Map.of("date", LocalDate.of(2026, 12, 12), "ticker", "AAPL")).getSql();
+        assertThat(dailySql).contains("s.summary_dt = ?", "s.ticker = ?", "s.summary IS NOT NULL");
 
         String briefingSql = config.getMappedStatement(ns + "findArticlesForBriefing")
                 .getBoundSql(LocalDate.of(2026, 12, 12)).getSql();
