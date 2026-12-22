@@ -51,6 +51,7 @@ class MarketQuestionServiceTest {
 
     private static final String USER = "user-1";
 
+    @Mock HoldingsNewsService holdingsNewsService;
     @Mock NewsService newsService;
     @Mock AiGatewayClient aiGatewayClient;
     @Mock StockResolver stockResolver;
@@ -68,7 +69,7 @@ class MarketQuestionServiceTest {
         service = new MarketQuestionServiceImpl(
                 aiGatewayClient, stockResolver, new PeriodHintResolver(),
                 new QuestionIntentParser(new ObjectMapper()),
-                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService);
+                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService);
     }
 
     @Test
@@ -105,6 +106,15 @@ class MarketQuestionServiceTest {
         assertThat(res.answer()).contains("요약이 없어요");
         assertThat(res.sources()).isEmpty();
         verifyNoInteractions(aiGatewayClient);
+    }
+
+    @Test
+    void 보유_종목_질문은_로그인_사용자와_포트폴리오로_조회한다() {
+        var expected = new MarketQuestionResponse("HOLDINGS_NEWS", null, "종목별 뉴스", List.of());
+        when(holdingsNewsService.answer(USER, 7L)).thenReturn(expected);
+        var result = service.ask(USER, new MarketQuestionRequest("내가 가진 종목들 하루사이에 있었던 일 알려줘", null, 7L));
+        assertThat(result).isEqualTo(expected);
+        verifyNoInteractions(aiGatewayClient, stockResolver);
     }
 
     private void stubIntent(String questionType, String stockName, String periodHint) {
@@ -398,6 +408,42 @@ class MarketQuestionServiceTest {
         assertThat(result.answer()).isEqualTo("새 요약");
         verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), anyString());
         org.mockito.Mockito.verifyNoMoreInteractions(aiGatewayClient);
+    }
+
+    @Test
+    void 구글과_규글은_알파벳_C주로_바로_조회한다() {
+        when(stockResolver.resolve("GOOG", null))
+                .thenReturn(new StockResolver.Resolution("GOOG", "알파벳", List.of()));
+        when(marketNewsLookupService.findDailySummary("GOOG", KST_TODAY.minusDays(1)))
+                .thenReturn(List.of(MarketNewsRow.builder().content("C주 요약").title("기사").build()));
+        for (String q : List.of("어제 규글 어땠어?", "구글은 어제 어땠어?", "어제구글뉴스", "어제 Google 어때?", "어제 알파벳 C주 뉴스")) {
+            var result = service.ask(USER, new MarketQuestionRequest(q));
+            assertThat(result.answer()).as(q).contains("알파벳 C (GOOG)", "C주 요약");
+        }
+        verifyNoInteractions(aiGatewayClient, stockPriceHistoryMapper);
+    }
+
+    @Test
+    void 명시한_A주는_그대로_조회한다() {
+        when(stockResolver.resolve("GOOGL", null))
+                .thenReturn(new StockResolver.Resolution("GOOGL", "알파벳", List.of()));
+        when(marketNewsLookupService.findDailySummary("GOOGL", KST_TODAY.minusDays(1)))
+                .thenReturn(List.of(MarketNewsRow.builder().content("A주 요약").title("기사").build()));
+        for (String q : List.of("어제 구글 A주 어땠어?", "GOOGL 어제 뉴스", "어제 알파벳 A 뉴스")) {
+            assertThat(service.ask(USER, new MarketQuestionRequest(q)).answer()).as(q)
+                    .contains("알파벳 A (GOOGL)", "A주 요약");
+        }
+        verifyNoInteractions(aiGatewayClient);
+    }
+
+    @Test
+    void 구글만_입력하면_C주_최근_소식을_검색한다() {
+        when(stockResolver.resolve("GOOG", null))
+                .thenReturn(new StockResolver.Resolution("GOOG", "Alphabet Inc. Class C", List.of()));
+        var result = service.ask(USER, new MarketQuestionRequest("구글"));
+        assertThat(result.questionType()).isEqualTo("STOCK_NEWS");
+        verify(marketNewsLookupService).searchStockNews(eq("GOOG"), anyString(), eq(KST_TODAY.minusDays(6)), eq(KST_TODAY));
+        verifyNoInteractions(aiGatewayClient);
     }
 
     private void stubApple() {
