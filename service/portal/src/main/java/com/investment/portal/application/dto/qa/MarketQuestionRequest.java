@@ -16,8 +16,15 @@ public record MarketQuestionRequest(
 
         @Schema(description = "앞 응답에 followUp 이 왔으면 그대로 돌려보낸다. 짧은 답(\"어제\")을 앞 질문과 이어 처리한다")
         @Valid
-        MarketQuestionFollowUp followUp
+        MarketQuestionFollowUp followUp,
+
+        @Schema(description = "보유 종목 24시간 뉴스 명령일 때만 선택한 포트폴리오 ID")
+        @jakarta.validation.constraints.Positive Long holdingsNewsPortfolioId
 ) {
+    public MarketQuestionRequest(String text, MarketQuestionFollowUp followUp) {
+        this(text, followUp, null);
+    }
+
     public MarketQuestionRequest(String text) {
         this(text, null);
     }

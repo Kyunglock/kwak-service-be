@@ -11,9 +11,15 @@ import org.apache.ibatis.annotations.Mapper;
 import com.investment.analyzer.market_analyzer.domain.entity.news.MarketSummary;
 import com.investment.analyzer.market_analyzer.domain.entity.news.NewsArticle;
 import com.investment.portal.application.dto.qa.MarketNewsRow;
+import com.investment.portal.application.dto.qa.HoldingNewsRow;
 
 @Mapper
 public interface NewsMapper {
+
+    List<HoldingNewsRow> findHoldingNews(@Param("userId") String userId,
+                                         @Param("portfolioId") Long portfolioId,
+                                         @Param("start") LocalDateTime start,
+                                         @Param("end") LocalDateTime end);
 
     /** 기준일(없으면 전체)까지 가장 최근 시황 요약 1건 (주말/휴장일에는 지난 거래일 요약) */
     Optional<MarketSummary> findLatestSummary(@Param("asOf") LocalDate asOf);

@@ -75,11 +75,26 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     private final MarketNewsLookupService marketNewsLookupService;
     private final ApplicationEventPublisher eventPublisher;
     private final NewsService newsService;
+    private final HoldingsNewsService holdingsNewsService;
+
+    // 시황 질문에서만 구글의 기본 주식을 C주로 정한다. 매매 기록의 종목 해석에는 적용하지 않는다.
+    private static final Pattern GOOGLE = Pattern.compile(
+            "(?i)(?:구글|규글|google|알파벳(?=\\s*[AC](?![a-z])))(?:\\s*(?:클래스\\s*)?([AC])(?![a-z])주?)?"
+            + "|(?<![a-z])GOOG(L?)(?![a-z])");
+
+    private static String normalizeGoogle(String text) {
+        return GOOGLE.matcher(text).replaceAll(m ->
+                "A".equalsIgnoreCase(m.group(1)) || "L".equalsIgnoreCase(m.group(2)) ? "GOOGL" : "GOOG");
+    }
+
+    private static final Pattern GOOGLE_STATUS = Pattern.compile(
+            "^(?:(어제|오늘|그제)\\s*)?(GOOGL?)(?:은|는|이|가)?\\s*(어제|오늘|그제)?\\s*"
+            + "(?:어때|어땠어|어땟어|어떤가)요?[?？!.]*$");
 
     // 날짜와 종목이 명시된 단순 뉴스 요청은 분류 AI를 거치지 않는다.
     private static final Pattern SIMPLE_NEWS = Pattern.compile(
-            "^(?:(어제|오늘|그제)\\s*)?([가-힣A-Za-z0-9.-]+?)(?:의)?\\s*(어제|오늘|그제)?\\s*"
-            + "(?:뉴스|소식|무슨\\s*일)(?:\\s*(?:좀|요약|해|알려|보여|줘|주세요|있었어|있어|야|는|가))*[?？!.]*$");
+            "^(?:(어제|오늘|그제)\\s*)?([가-힣A-Za-z0-9.-]+?)(?:의|은|는)?\\s*(어제|오늘|그제)?\\s*"
+            + "(?:뉴스|소식|무슨\\s*일)(?:\\s*(?:좀|요약|해|알려|보여|줘|주세요|있었어|있어|야|는|가|요))*[?？!.]*$");
 
     private static final Pattern BRIEFING = Pattern.compile(
             "^(어제나오늘|어제|오늘)?(?:밤)?(?:미장|미국(?:장|시장|증시|주식시장)|뉴욕증시)"
@@ -91,7 +106,9 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     public MarketQuestionResponse ask(String userId, MarketQuestionRequest request) {
         String outcome = OUTCOME_FAILED;
         try {
-            MarketQuestionResponse response = answer(request);
+            MarketQuestionResponse response = request.holdingsNewsPortfolioId() == null
+                    ? answer(request)
+                    : holdingsNewsService.answer(userId, request.holdingsNewsPortfolioId());
             outcome = response.questionType();
             return response;
         } finally {
@@ -106,20 +123,27 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             boolean yesterday = "어제".equals(briefing.group(1)) || "어제".equals(briefing.group(2));
             return marketBriefing(LocalDate.now(KST).minusDays(yesterday ? 1 : 0));
         }
-        var simple = SIMPLE_NEWS.matcher(request.text().strip());
-        boolean daily = simple.matches() && (simple.group(1) != null || simple.group(3) != null);
-        ExtractedQuestionIntent extracted = daily
-                ? new ExtractedQuestionIntent("DAY_NEWS", simple.group(2),
+        String question = normalizeGoogle(request.text().strip());
+        if (request.followUp() == null && question.matches("GOOGL?\\s*[?？!]*")) {
+            question = question.replaceFirst("[?？!]*$", " 뉴스");
+        }
+        var simple = GOOGLE_STATUS.matcher(question);
+        boolean matched = simple.matches() || simple.usePattern(SIMPLE_NEWS).matches();
+        boolean daily = matched && (simple.group(1) != null || simple.group(3) != null);
+        boolean googleNews = matched && ("GOOG".equals(simple.group(2)) || "GOOGL".equals(simple.group(2)));
+        ExtractedQuestionIntent extracted = daily || googleNews
+                ? new ExtractedQuestionIntent(daily ? "DAY_NEWS" : "STOCK_NEWS", simple.group(2),
                         simple.group(1) != null ? simple.group(1) : simple.group(3))
                 : mergeFollowUp(intentParser.parse(askLlm(QuestionIntentExtractionPrompt.SYSTEM,
-                        QuestionIntentExtractionPrompt.USER_PREFIX + request.text())), request.followUp());
+                        QuestionIntentExtractionPrompt.USER_PREFIX + question)), request.followUp());
         QuestionType type = QuestionType.fromRaw(extracted.questionType());
 
         if (type == QuestionType.UNKNOWN) {
             return softAnswer(null, QuestionType.UNKNOWN, UNKNOWN_MESSAGE);
         }
 
-        StockResolver.Resolution resolution = stockResolver.resolve(extracted.stockName(), null);
+        StockResolver.Resolution resolution = stockResolver.resolve(
+                extracted.stockName() == null ? null : normalizeGoogle(extracted.stockName()), null);
         if (!resolution.isResolved()) {
             return reAsk(null, type, unresolvedStockMessage(extracted.stockName(), resolution.candidates()),
                     MarketQuestionFollowUp.AWAITING_STOCK, extracted);
@@ -129,10 +153,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         String stockNm = resolution.stockNm();
 
         if (type == QuestionType.DAY_NEWS) {
-            return answerDayNews(stockCd, stockNm, extracted, request.text(), daily);
+            return answerDayNews(stockCd, stockNm, extracted, question, daily);
         }
         if (type == QuestionType.STOCK_NEWS) {
-            return answerStockNews(stockCd, stockNm, extracted.periodHint(), request.text());
+            return answerStockNews(stockCd, stockNm, extracted.periodHint(), question);
         }
 
         PeriodHintResolver.DateRange range = periodHintResolver.resolve(extracted.periodHint());
@@ -221,7 +245,12 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         if (daily) {
             List<MarketNewsRow> cached = marketNewsLookupService.findDailySummary(stockCd, date);
             if (!cached.isEmpty()) {
-                String answer = "%s %s 뉴스\n%s".formatted(date.format(DATE_FMT), stockNm, cached.get(0).getContent());
+                String displayName = switch (stockCd) {
+                    case "GOOG" -> "알파벳 C (GOOG)";
+                    case "GOOGL" -> "알파벳 A (GOOGL)";
+                    default -> stockNm;
+                };
+                String answer = "%s %s 뉴스\n%s".formatted(date.format(DATE_FMT), displayName, cached.get(0).getContent());
                 return new MarketQuestionResponse(QuestionType.DAY_NEWS.name(), stockNm, answer, sources(cached, List.of()));
             }
         }

@@ -95,6 +95,12 @@ class MapperXmlBindingTest {
         assertThat(summary.getBoundSql(java.util.Collections.singletonMap("asOf", null)).getSql())
                 .doesNotContain("summary_dt <=");
 
+        String holdings = config.getMappedStatement(ns + "findHoldingNews")
+                .getBoundSql(Map.of("userId", "demo", "portfolioId", 1L,
+                        "start", LocalDateTime.now().minusDays(1), "end", LocalDateTime.now())).getSql();
+        assertThat(holdings).contains("p.user_id = ?", "p.portfolio_id = ?", "pi.hold_qty > 0",
+                "a.published_at >= ?", "a.published_at < ?", "r.rn <= 2");
+
         String dailySql = config.getMappedStatement(ns + "findDailySummary")
                 .getBoundSql(Map.of("date", LocalDate.of(2026, 12, 12), "ticker", "AAPL")).getSql();
         assertThat(dailySql).contains("s.summary_dt = ?", "s.ticker = ?", "s.summary IS NOT NULL");

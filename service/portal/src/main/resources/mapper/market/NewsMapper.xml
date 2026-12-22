@@ -98,4 +98,30 @@
            AND s.summary IS NOT NULL
          ORDER BY a.published_at DESC, a.id DESC
     </select>
+    <!-- 보유 종목별 최신 기사 2개. 뉴스가 없는 종목도 남겨 구분해 안내한다. -->
+    <select id="findHoldingNews" resultType="com.investment.portal.application.dto.qa.HoldingNewsRow">
+        WITH holdings AS (
+            SELECT DISTINCT pi.stock_cd AS ticker
+              FROM tbl_portfolio p
+              JOIN tbl_portfolio_item pi ON pi.portfolio_id = p.portfolio_id
+             WHERE p.user_id = #{userId} AND p.portfolio_id = #{portfolioId}
+               AND p.use_yn = 'Y' AND pi.use_yn = 'Y' AND pi.hold_qty > 0
+        ), ranked AS (
+            SELECT h.ticker, a.id, ROW_NUMBER() OVER (
+                       PARTITION BY h.ticker ORDER BY a.published_at DESC, a.id DESC
+                   ) AS rn
+              FROM holdings h
+              JOIN news_article_ticker t ON t.ticker = h.ticker
+              JOIN news_article a ON a.id = t.article_id
+             WHERE a.published_at >= #{start} AND a.published_at &lt; #{end}
+               AND TRIM(a.title) &lt;> ''
+        )
+        SELECT h.ticker, COALESCE(c.company_name_ko, c.company_name) AS name,
+               a.title, LEFT(a.content, 240) AS snippet, a.source, a.url, a.published_at AS publishedAt
+          FROM holdings h
+          LEFT JOIN tbl_companies c ON c.ticker = h.ticker
+          LEFT JOIN ranked r ON r.ticker = h.ticker AND r.rn &lt;= 2
+          LEFT JOIN news_article a ON a.id = r.id
+         ORDER BY h.ticker, r.rn
+    </select>
 </mapper>
