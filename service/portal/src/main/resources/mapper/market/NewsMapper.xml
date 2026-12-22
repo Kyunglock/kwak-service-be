@@ -13,6 +13,9 @@
              , created_at
              , updated_at
           FROM market_summary
+         <if test="asOf != null">
+         WHERE summary_dt &lt;= #{asOf}
+         </if>
          ORDER BY summary_dt DESC
          LIMIT 1
     </select>
@@ -86,4 +89,13 @@
          LIMIT #{limit}
     </select>
 
+    <select id="findDailySummary" resultType="com.investment.portal.application.dto.qa.MarketNewsRow">
+        SELECT a.id, a.title, s.summary AS content, a.source, a.url, a.published_at
+          FROM stock_daily_summary s
+          JOIN news_article a ON a.id IN (s.article_id_1, s.article_id_2)
+         WHERE s.summary_dt = #{date}
+           AND s.ticker = #{ticker}
+           AND s.summary IS NOT NULL
+         ORDER BY a.published_at DESC, a.id DESC
+    </select>
 </mapper>

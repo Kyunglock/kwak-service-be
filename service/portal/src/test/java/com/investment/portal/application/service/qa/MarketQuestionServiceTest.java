@@ -1,6 +1,8 @@
 package com.investment.portal.application.service.qa;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.investment.analyzer.market_analyzer.application.dto.news.MarketBriefingResponse;
+import com.investment.analyzer.market_analyzer.application.service.news.NewsService;
 import com.investment.analyzer.market_analyzer.domain.entity.dividend.DividendHistory;
 import com.investment.analyzer.market_analyzer.domain.repository.dividend.DividendHistoryMapper;
 import com.investment.portal.application.dto.qa.MarketNewsRow;
@@ -49,6 +51,7 @@ class MarketQuestionServiceTest {
 
     private static final String USER = "user-1";
 
+    @Mock NewsService newsService;
     @Mock AiGatewayClient aiGatewayClient;
     @Mock StockResolver stockResolver;
     @Mock StockPriceHistoryMapper stockPriceHistoryMapper;
@@ -65,7 +68,43 @@ class MarketQuestionServiceTest {
         service = new MarketQuestionServiceImpl(
                 aiGatewayClient, stockResolver, new PeriodHintResolver(),
                 new QuestionIntentParser(new ObjectMapper()),
-                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher);
+                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService);
+    }
+
+    @Test
+    void 오늘_미장은_포트폴리오_요약과_근거_두건만_반환한다() {
+        var first = new MarketBriefingResponse.ArticleItem("기사1", "A", "https://example.org/1", null);
+        var second = new MarketBriefingResponse.ArticleItem("기사2", "B", "javascript:alert(1)", null);
+        var third = new MarketBriefingResponse.ArticleItem("기사3", "C", null, null);
+        when(newsService.getMarketBriefing(KST_TODAY)).thenReturn(new MarketBriefingResponse(
+                KST_TODAY, "나스닥 상승", "POSITIVE", List.of(first, first, second, third)));
+
+        var res = service.ask(USER, new MarketQuestionRequest("오늘 미장어땠어?"));
+
+        assertThat(res.questionType()).isEqualTo("MARKET_BRIEFING");
+        assertThat(res.answer()).endsWith("나스닥 상승");
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::title).containsExactly("기사1", "기사2");
+        assertThat(res.sources().get(1).url()).isNull();
+        verifyNoInteractions(aiGatewayClient, stockResolver);
+    }
+
+    @Test
+    void 어제_요약이_없으면_이전_발행일을_표시한다() {
+        when(newsService.getMarketBriefing(KST_TODAY.minusDays(1))).thenReturn(new MarketBriefingResponse(
+                LocalDate.of(2025, 2, 1), "이전 요약", null, List.of()));
+
+        var res = service.ask(USER, new MarketQuestionRequest("어제 미장 어땠어?"));
+
+        assertThat(res.answer()).contains("요약이 없어", "2025년 2월 1일", "이전 요약");
+        verifyNoInteractions(aiGatewayClient, stockResolver);
+    }
+
+    @Test
+    void 브리핑이_전혀_없으면_추측하지_않는다() {
+        var res = service.ask(USER, new MarketQuestionRequest("미국 증시 오늘 요약해줘"));
+        assertThat(res.answer()).contains("요약이 없어요");
+        assertThat(res.sources()).isEmpty();
+        verifyNoInteractions(aiGatewayClient);
     }
 
     private void stubIntent(String questionType, String stockName, String periodHint) {
@@ -333,6 +372,33 @@ class MarketQuestionServiceTest {
     // ── DAY_NEWS ─────────────────────────────────────────────────────────────────
 
     private static final LocalDate KST_TODAY = LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+
+    @Test
+    void 어제_종목_뉴스는_저장된_요약을_AI_호출_없이_반환한다() {
+        stubApple();
+        when(marketNewsLookupService.findDailySummary("AAPL", KST_TODAY.minusDays(1)))
+                .thenReturn(List.of(MarketNewsRow.builder().content("저장된 요약").title("기사")
+                        .url("https://example.com/apple").build()));
+        for (String question : List.of("어제 애플 뉴스", "애플 어제 뉴스 알려줘", "어제애플뉴스요약해줘")) {
+            var result = service.ask(USER, new MarketQuestionRequest(question));
+            assertThat(result.answer()).endsWith("저장된 요약");
+            assertThat(result.sources()).extracting(MarketQuestionResponse.Source::title).containsExactly("기사");
+        }
+        verifyNoInteractions(aiGatewayClient, stockPriceHistoryMapper);
+        verify(marketNewsLookupService, never()).findNewsForDate(any(), any(), any());
+    }
+
+    @Test
+    void 미리_생성하지_않은_종목은_서술_AI만_한번_호출한다() {
+        stubApple();
+        stubAnswer("새 요약");
+        when(marketNewsLookupService.findNewsForDate("AAPL", "애플", KST_TODAY))
+                .thenReturn(List.of(MarketNewsRow.builder().title("새 기사").build()));
+        var result = service.ask(USER, new MarketQuestionRequest("오늘 애플 뉴스 알려줘"));
+        assertThat(result.answer()).isEqualTo("새 요약");
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), anyString());
+        org.mockito.Mockito.verifyNoMoreInteractions(aiGatewayClient);
+    }
 
     private void stubApple() {
         when(stockResolver.resolve("애플", null))

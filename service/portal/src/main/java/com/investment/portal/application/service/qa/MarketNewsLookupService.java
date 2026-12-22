@@ -40,6 +40,19 @@ public class MarketNewsLookupService {
     private final StockResolveMapper stockResolveMapper;
     private final SecFilingMapper secFilingMapper;
 
+    public List<MarketNewsRow> findDailySummary(String stockCd, LocalDate date) {
+        if (KR_TICKER.matcher(stockCd).matches()) {
+            return List.of();
+        }
+        try {
+            return newsMapper.findDailySummary(stockCd, date);
+        } catch (org.springframework.dao.DataAccessException e) {
+            // collector 최초 실행 전에는 테이블이 없을 수 있다.
+            log.warn("[MarketQuestion] 종목 요약 조회 실패 ({}, {}): {}", stockCd, date, e.getMessage());
+            return List.of();
+        }
+    }
+
     public List<MarketNewsRow> findNewsForDate(String stockCd, String stockNm, LocalDate date) {
         List<MarketNewsRow> linked = findLinkedNews(stockCd, date);
         if (!linked.isEmpty()) {

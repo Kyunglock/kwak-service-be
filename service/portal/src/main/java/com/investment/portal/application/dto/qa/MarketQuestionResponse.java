@@ -16,7 +16,7 @@ public record MarketQuestionResponse(
         @Schema(description = "자연어 답변")
         String answer,
 
-        @Schema(description = "답변의 근거(기사·공시). 근거 없이 답했으면 빈 목록")
+        @Schema(description = "답변의 근거(기사·공시 최대 2건). 근거 없이 답했으면 빈 목록")
         List<Source> sources,
 
         @Schema(description = "정보가 모자라 되물을 때만 온다. 다음 질문 요청의 followUp 으로 돌려보낸다")
@@ -24,7 +24,7 @@ public record MarketQuestionResponse(
 ) {
 
     public MarketQuestionResponse {
-        sources = sources == null ? List.of() : List.copyOf(sources);
+        sources = sources == null ? List.of() : sources.stream().distinct().limit(2).toList();
     }
 
     public MarketQuestionResponse(String questionType, String stockNm, String answer, List<Source> sources) {

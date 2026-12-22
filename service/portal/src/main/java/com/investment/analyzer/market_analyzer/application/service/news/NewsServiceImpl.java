@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 
 @Service
 @RequiredArgsConstructor
@@ -29,13 +30,14 @@ public class NewsServiceImpl implements NewsService {
         if (cached != null && Instant.now().isBefore(cached.expiresAt())) {
             return cached.value();
         }
-        MarketBriefingResponse fresh = load();
+        MarketBriefingResponse fresh = getMarketBriefing(null);
         cache = new CacheEntry(fresh, Instant.now().plus(CACHE_TTL));
         return fresh;
     }
 
-    private MarketBriefingResponse load() {
-        return newsMapper.findLatestSummary()
+    @Override
+    public MarketBriefingResponse getMarketBriefing(LocalDate asOf) {
+        return newsMapper.findLatestSummary(asOf)
                 .map(s -> MarketBriefingResponse.of(
                         s, newsMapper.findArticlesForBriefing(s.getSummaryDt())))
                 .orElse(null);
