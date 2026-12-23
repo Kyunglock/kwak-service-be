@@ -19,8 +19,18 @@ public record MarketQuestionRequest(
         MarketQuestionFollowUp followUp,
 
         @Schema(description = "보유 종목 24시간 뉴스 명령일 때만 선택한 포트폴리오 ID")
-        @jakarta.validation.constraints.Positive Long holdingsNewsPortfolioId
+        @jakarta.validation.constraints.Positive Long holdingsNewsPortfolioId,
+
+        @Schema(description = "규칙으로 구분되지 않은 입력의 선택 정보")
+        @Valid CommandContext commandContext
 ) {
+    public record CommandContext(@jakarta.validation.constraints.Positive Long portfolioId,
+                                 @Size(max = 20) String stockCd) {}
+
+    public MarketQuestionRequest(String text, MarketQuestionFollowUp followUp, Long holdingsNewsPortfolioId) {
+        this(text, followUp, holdingsNewsPortfolioId, null);
+    }
+
     public MarketQuestionRequest(String text, MarketQuestionFollowUp followUp) {
         this(text, followUp, null);
     }

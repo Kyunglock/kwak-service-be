@@ -111,7 +111,7 @@
                        PARTITION BY h.ticker ORDER BY a.published_at DESC, a.id DESC
                    ) AS rn
               FROM holdings h
-              JOIN news_article_ticker t ON t.ticker = h.ticker
+              JOIN news_article_ticker t ON t.ticker = h.ticker COLLATE utf8mb4_0900_ai_ci
               JOIN news_article a ON a.id = t.article_id
              WHERE a.published_at >= #{start} AND a.published_at &lt; #{end}
                AND TRIM(a.title) &lt;> ''

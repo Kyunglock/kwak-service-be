@@ -18,6 +18,16 @@ class HoldingsNewsServiceTest {
     private final AiGatewayClient ai = mock(AiGatewayClient.class);
     private final HoldingsNewsService service = new HoldingsNewsService(mapper, ai, new ObjectMapper());
 
+    @Test
+    void 조회가_실패하면_요약_없이_재시도를_안내한다() {
+        when(mapper.findHoldingNews(eq("user"), eq(1L), any(), any()))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("DB failure"));
+        var result = service.answer("user", 1L);
+        assertThat(result.answer()).contains("다시 시도").doesNotContain("DB failure");
+        assertThat(result.sources()).isEmpty();
+        verifyNoInteractions(ai);
+    }
+
     private HoldingNewsRow row(String ticker, String title) {
         return new HoldingNewsRow(ticker, null, title, null, "Reuters",
                 "https://example.org/" + ticker, LocalDateTime.now());

@@ -141,6 +141,21 @@ public class CollectorGatewayClient {
         return results.stream().map(CollectorGatewayClient::toHit).toList();
     }
 
+    public Map<String, String> commandHints(String userId, String text) {
+        return webClient.post().uri("/internal/commands/search")
+                .header("X-System-Key", systemKey)
+                .bodyValue(Map.of("userId", userId, "text", text))
+                .retrieve().bodyToMono(new org.springframework.core.ParameterizedTypeReference<Map<String, String>>() {})
+                .block(SEARCH_TIMEOUT);
+    }
+
+    public void rememberCommand(String userId, String text, String intent) {
+        webClient.post().uri("/internal/commands/remember")
+                .header("X-System-Key", systemKey)
+                .bodyValue(Map.of("userId", userId, "text", text, "intent", intent))
+                .retrieve().toBodilessEntity().block(Duration.ofSeconds(3));
+    }
+
     static SearchHit toHit(Map<String, Object> r) {
         return new SearchHit(
                 str(r.get("kind")),

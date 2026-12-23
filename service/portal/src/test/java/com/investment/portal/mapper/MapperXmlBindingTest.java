@@ -99,6 +99,7 @@ class MapperXmlBindingTest {
                 .getBoundSql(Map.of("userId", "demo", "portfolioId", 1L,
                         "start", LocalDateTime.now().minusDays(1), "end", LocalDateTime.now())).getSql();
         assertThat(holdings).contains("p.user_id = ?", "p.portfolio_id = ?", "pi.hold_qty > 0",
+                "t.ticker = h.ticker COLLATE utf8mb4_0900_ai_ci",
                 "a.published_at >= ?", "a.published_at < ?", "r.rn <= 2");
 
         String dailySql = config.getMappedStatement(ns + "findDailySummary")
