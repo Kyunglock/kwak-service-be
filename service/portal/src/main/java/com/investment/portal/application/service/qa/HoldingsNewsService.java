@@ -9,6 +9,7 @@ import com.investment.portal.application.dto.qa.MarketQuestionResponse.Source;
 import kwak.common.ai.AiGatewayClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -37,16 +38,27 @@ class HoldingsNewsService {
     private final ObjectMapper json;
 
     MarketQuestionResponse answer(String userId, Long portfolioId) {
+        return answer(userId, portfolioId, true);
+    }
+
+    MarketQuestionResponse answer(String userId, Long portfolioId, boolean generate) {
         var end = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
         var start = end.minusHours(24);
-        var rows = newsMapper.findHoldingNews(userId, portfolioId, start, end);
+        List<HoldingNewsRow> rows;
+        try {
+            rows = newsMapper.findHoldingNews(userId, portfolioId, start, end);
+        } catch (DataAccessException e) {
+            log.error("보유 종목 뉴스 조회 실패", e);
+            return new MarketQuestionResponse("HOLDINGS_NEWS", null,
+                    "지금은 보유 종목 뉴스를 조회할 수 없어요. 잠시 후 다시 시도해 주세요.", List.of());
+        }
         if (rows.isEmpty()) {
             return new MarketQuestionResponse("HOLDINGS_NEWS", null,
                     "선택한 포트폴리오에서 보유 종목을 찾지 못했어요.", List.of());
         }
         var grouped = rows.stream().collect(Collectors.groupingBy(
                 HoldingNewsRow::ticker, LinkedHashMap::new, Collectors.toList()));
-        var summaries = summarize(grouped);
+        JsonNode summaries = generate ? summarize(grouped) : json.createObjectNode();
         var missing = new ArrayList<String>();
         var sources = new ArrayList<Source>();
         var answer = new StringBuilder("보유 종목 소식 · 최근 24시간\n")

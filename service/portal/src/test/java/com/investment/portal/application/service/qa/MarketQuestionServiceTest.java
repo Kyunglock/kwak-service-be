@@ -51,6 +51,7 @@ class MarketQuestionServiceTest {
 
     private static final String USER = "user-1";
 
+    @Mock CollectorGatewayClient collector;
     @Mock HoldingsNewsService holdingsNewsService;
     @Mock NewsService newsService;
     @Mock AiGatewayClient aiGatewayClient;
@@ -69,7 +70,7 @@ class MarketQuestionServiceTest {
         service = new MarketQuestionServiceImpl(
                 aiGatewayClient, stockResolver, new PeriodHintResolver(),
                 new QuestionIntentParser(new ObjectMapper()),
-                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService);
+                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService, collector);
     }
 
     @Test
@@ -115,6 +116,85 @@ class MarketQuestionServiceTest {
         var result = service.ask(USER, new MarketQuestionRequest("내가 가진 종목들 하루사이에 있었던 일 알려줘", null, 7L));
         assertThat(result).isEqualTo(expected);
         verifyNoInteractions(aiGatewayClient, stockResolver);
+    }
+
+    private MarketQuestionRequest ambiguous(String text) {
+        return new MarketQuestionRequest(text, null, null, new MarketQuestionRequest.CommandContext(7L, null));
+    }
+
+    private void classify(String type, String stock, String period) {
+        when(aiGatewayClient.chat(eq(QuestionIntentExtractionPrompt.COMMAND), anyString()))
+                .thenReturn(new AiGatewayClient.ChatResponse("""
+                        {"questionType":"%s","stockName":"%s","periodHint":"%s"}
+                        """.formatted(type, stock, period), 0, 0));
+    }
+
+    @Test
+    void 모호한_명령은_검색_분류_실제조회_등록_순으로_처리한다() {
+        String text = "테슬라 올해 얼마나 벌었을까";
+        when(collector.commandHints(USER, text)).thenReturn(java.util.Map.of("PERIOD_RETURN", "비슷한 표현"));
+        classify("PERIOD_RETURN", "테슬라", "올해");
+        when(stockResolver.resolve("테슬라", null))
+                .thenReturn(new StockResolver.Resolution("TSLA", "테슬라", List.of()));
+        when(stockPriceHistoryMapper.findClosestOnOrAfter(eq("TSLA"), any()))
+                .thenReturn(Optional.of(priceRow("TSLA", LocalDate.of(2026, 1, 2), "200")));
+        when(stockPriceHistoryMapper.findClosestOnOrBefore(eq("TSLA"), any()))
+                .thenReturn(Optional.of(priceRow("TSLA", LocalDate.of(2026, 3, 11), "240")));
+        var result = service.ask(USER, ambiguous(text));
+        assertThat(result.answer()).contains("수익률", "20.00%");
+        var order = org.mockito.Mockito.inOrder(collector, aiGatewayClient, stockPriceHistoryMapper);
+        order.verify(collector).commandHints(USER, text);
+        order.verify(aiGatewayClient).chat(eq(QuestionIntentExtractionPrompt.COMMAND),
+                org.mockito.ArgumentMatchers.contains("비슷한 표현"));
+        order.verify(stockPriceHistoryMapper).findClosestOnOrBefore(eq("TSLA"), any());
+        order.verify(collector).rememberCommand(USER, text, "PERIOD_RETURN");
+        org.mockito.Mockito.verifyNoMoreInteractions(aiGatewayClient);
+    }
+
+    @Test
+    void 주식과_무관하면_검색_후_예시만_반환한다() {
+        String text = "오늘 점심 뭐 먹을까";
+        when(collector.commandHints(USER, text)).thenReturn(java.util.Map.of("DAY_NEWS", "오늘의 기사"));
+        classify("UNKNOWN", null, null);
+        var result = service.ask(USER, ambiguous(text));
+        assertThat(result.answer()).contains("오늘 미장", "애플 어제");
+        verify(collector).commandHints(USER, text);
+        verify(collector, never()).rememberCommand(any(), any(), any());
+        verifyNoInteractions(stockResolver, marketNewsLookupService, holdingsNewsService);
+    }
+
+    @Test
+    void 조회결과가_없거나_재질문이면_등록하지_않는다() {
+        stubApple();
+        classify("DIVIDEND_SUMMARY", "애플", null);
+        var result = service.ask(USER, ambiguous("애플이 나눠준 돈"));
+        assertThat(result.answer()).contains("찾지 못했어요");
+        classify("DAY_NEWS", "애플", null);
+        assertThat(service.ask(USER, ambiguous("애플 그날 뭔데")).followUp()).isNotNull();
+        verify(collector, never()).rememberCommand(any(), any(), any());
+    }
+
+    @Test
+    void 벡터저장소_장애에도_시장_요약을_반환한다() {
+        when(collector.commandHints(any(), any())).thenThrow(new RuntimeException());
+        org.mockito.Mockito.doThrow(new RuntimeException()).when(collector).rememberCommand(any(), any(), any());
+        classify("MARKET_BRIEFING", null, "오늘");
+        when(newsService.getMarketBriefing(KST_TODAY)).thenReturn(
+                new MarketBriefingResponse(KST_TODAY, "시장 요약", null, List.of()));
+        assertThat(service.ask(USER, ambiguous("오늘 월가 분위기")).answer()).contains("시장 요약");
+        verify(aiGatewayClient).chat(anyString(), anyString());
+    }
+
+    @Test
+    void 검색_예시의_종목을_복사하면_선택된_다른_종목으로_대신_등록하지_않는다() {
+        classify("PERIOD_RETURN", "애플", "올해");
+        var request = new MarketQuestionRequest("테슬라 올해 얼마나 벌었을까", null, null,
+                new MarketQuestionRequest.CommandContext(7L, "NVDA"));
+        var result = service.ask(USER, request);
+        assertThat(result.followUp().awaiting()).isEqualTo("STOCK");
+        assertThat(result.followUp().stockName()).isNull();
+        verifyNoInteractions(stockResolver);
+        verify(collector, never()).rememberCommand(any(), any(), any());
     }
 
     private void stubIntent(String questionType, String stockName, String periodHint) {
@@ -243,7 +323,7 @@ class MarketQuestionServiceTest {
         MarketQuestionResponse res = service.ask(USER, new MarketQuestionRequest("오늘 날씨 어때"));
 
         assertThat(res.questionType()).isEqualTo("UNKNOWN");
-        assertThat(res.answer()).contains("이해하지 못했");
+        assertThat(res.answer()).contains("주식과 투자", "오늘 미장 어땠어?");
         verifyNoInteractions(stockResolver, stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService);
     }
 
