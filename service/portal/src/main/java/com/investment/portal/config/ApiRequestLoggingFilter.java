@@ -89,7 +89,7 @@ public class ApiRequestLoggingFilter extends OncePerRequestFilter {
     private String extractBody(ContentCachingRequestWrapper request) {
         byte[] content = request.getContentAsByteArray();
         if (content.length == 0) return "";
-        if (request.getRequestURI().startsWith(MASKED_PATH_PREFIX)) return "(masked)";
+        if (request.getRequestURI().startsWith(MASKED_PATH_PREFIX) || request.getRequestURI().startsWith("/api/v1/qa/")) return "(masked)";
 
         String contentType = request.getContentType();
         if (contentType != null && contentType.startsWith("multipart/")) return "(multipart)";
