@@ -16,9 +16,16 @@ class PortfolioLayoutControllerTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final PortfolioLayoutController api = new PortfolioLayoutController(db, json);
     private final Layout layout = new Layout(12, List.of(
-            new Card("summary", 0, 0, 12, 4), new Card("trend", 0, 4, 8, 10),
-            new Card("allocation", 8, 4, 4, 10), new Card("stocks", 0, 14, 8, 16),
-            new Card("history", 8, 14, 4, 16)));
+            new Card("summary", 0, 0, 12, 4, false), new Card("trend", 0, 4, 8, 10, false),
+            new Card("allocation", 8, 4, 4, 10, false), new Card("stocks", 0, 14, 8, 16, false),
+            new Card("history", 8, 14, 4, 16, false)));
+
+    @Test void hiddenCardsRoundTripAndOldCardsRemainVisible() throws Exception {
+        Card old = json.readValue("{\"i\":\"trend\",\"x\":0,\"y\":4,\"w\":8,\"h\":10}", Card.class);
+        assertFalse(old.hidden());
+        Card hidden = new Card("trend", 0, 4, 8, 10, true);
+        assertEquals(hidden, json.readValue(json.writeValueAsString(hidden), Card.class));
+    }
 
     @Test void rejectsInvalidLayoutBeforeWriting() throws Exception {
         assertTrue(layout.valid());
