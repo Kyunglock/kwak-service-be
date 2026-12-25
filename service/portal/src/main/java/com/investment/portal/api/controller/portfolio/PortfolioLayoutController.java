@@ -25,7 +25,7 @@ public class PortfolioLayoutController {
     private final ObjectMapper json;
     private static final Set<String> IDS = Set.of("summary", "trend", "allocation", "stocks", "history");
 
-    public record Card(String i, int x, int y, int w, int h) {}
+    public record Card(String i, int x, int y, int w, int h, boolean hidden) {}
     public record Layout(int cols, List<Card> cards) {
         boolean valid() {
             if ((cols != 2 && cols != 6 && cols != 12) || cards == null || cards.size() != IDS.size()) return false;
