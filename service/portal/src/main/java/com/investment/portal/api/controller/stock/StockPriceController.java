@@ -74,10 +74,14 @@ public class StockPriceController {
     }
 
     @GetMapping("/history/batch")
-    public ResponseEntity<?> history(@RequestParam("codes") java.util.List<String> codes) {
+    public ResponseEntity<?> history(@RequestParam("codes") java.util.List<String> codes,
+                                     @RequestParam(value = "years", defaultValue = "1") int years) {
+        if (years < 1 || years > 20 || (years > 1 && codes.size() > 1)) {
+            return ResponseEntity.badRequest().build();
+        }
         if (codes.isEmpty() || codes.size() > 50 || codes.stream().anyMatch(c -> c.isBlank() || c.length() > 40)) {
             return ResponseEntity.badRequest().build();
         }
-        return ResponseUtil.success(queryService.chartPrices(codes));
+        return ResponseUtil.success(queryService.chartPrices(codes, years));
     }
 }
