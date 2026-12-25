@@ -27,6 +27,19 @@ class PortfolioLayoutControllerTest {
         assertEquals(hidden, json.readValue(json.writeValueAsString(hidden), Card.class));
     }
 
+    @Test void acceptsOptionalDividendCardsWithoutAllowingDuplicatesOrMissingBaseCards() {
+        var cards = new java.util.ArrayList<>(layout.cards());
+        cards.add(new Card("dividends", 0, 30, 4, 11, false));
+        assertTrue(new Layout(12, cards).valid());
+        cards.add(new Card("monthlyDividends", 4, 30, 8, 11, true));
+        assertTrue(new Layout(12, cards).valid());
+        cards.add(cards.get(5));
+        assertFalse(new Layout(12, cards).valid());
+        cards.remove(7);
+        cards.remove(0);
+        assertFalse(new Layout(12, cards).valid());
+    }
+
     @Test void rejectsInvalidLayoutBeforeWriting() throws Exception {
         assertTrue(layout.valid());
         assertFalse(new Layout(2, layout.cards()).valid());

@@ -23,19 +23,21 @@ import java.util.function.Supplier;
 public class PortfolioLayoutController {
     private final JdbcTemplate db;
     private final ObjectMapper json;
-    private static final Set<String> IDS = Set.of("summary", "trend", "allocation", "stocks", "history");
+    private static final Set<String> REQUIRED = Set.of("summary", "trend", "allocation", "stocks", "history");
+    private static final Set<String> OPTIONAL = Set.of("dividends", "monthlyDividends");
 
     public record Card(String i, int x, int y, int w, int h, boolean hidden) {}
     public record Layout(int cols, List<Card> cards) {
         boolean valid() {
-            if ((cols != 2 && cols != 6 && cols != 12) || cards == null || cards.size() != IDS.size()) return false;
-            var missing = new HashSet<>(IDS);
+            if ((cols != 2 && cols != 6 && cols != 12) || cards == null) return false;
+            var missing = new HashSet<>(REQUIRED);
+            missing.addAll(OPTIONAL);
             for (Card c : cards) {
                 if (c == null || !missing.remove(c.i) || c.x < 0 || c.x >= cols || c.y < 0 || c.y > 5000
                         || c.w < (cols == 2 ? 1 : 3) || c.w > cols - c.x
                         || c.h < ("summary".equals(c.i) ? 3 : 6) || c.h > 1000) return false;
             }
-            return true;
+            return OPTIONAL.containsAll(missing);
         }
     }
 
