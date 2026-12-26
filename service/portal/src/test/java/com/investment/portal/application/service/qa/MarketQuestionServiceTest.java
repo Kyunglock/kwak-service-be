@@ -51,6 +51,7 @@ class MarketQuestionServiceTest {
 
     private static final String USER = "user-1";
 
+    @Mock org.springframework.jdbc.core.JdbcTemplate db;
     @Mock CollectorGatewayClient collector;
     @Mock HoldingsNewsService holdingsNewsService;
     @Mock NewsService newsService;
@@ -70,7 +71,7 @@ class MarketQuestionServiceTest {
         service = new MarketQuestionServiceImpl(
                 aiGatewayClient, stockResolver, new PeriodHintResolver(),
                 new QuestionIntentParser(new ObjectMapper()),
-                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService, collector);
+                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService, collector, db);
     }
 
     @Test
@@ -882,5 +883,20 @@ class MarketQuestionServiceTest {
                 .stockCd(stockCd).priceDt(dt)
                 .closePrice(new BigDecimal(close)).highPrice(new BigDecimal(close)).lowPrice(new BigDecimal(close))
                 .build();
+    }
+
+    @Test void portfolioOverviewDoesNotResolveAnEmptyStock() {
+        classify("PORTFOLIO_OVERVIEW", null, null);
+        var request = new MarketQuestionRequest("내가 가진 종목들 요새 어때?", null, null,
+                new MarketQuestionRequest.CommandContext(1L, null));
+        assertThat(service.ask(USER, request).questionType()).isEqualTo("PORTFOLIO_OVERVIEW");
+        org.mockito.Mockito.verifyNoInteractions(stockResolver);
+    }
+
+    @Test void reviewedExamplesAreFilteredBySimilarity() {
+        var rules = List.of(new ReviewedQuestions.Rule("내 계좌 요즘 어때", "PORTFOLIO_OVERVIEW"),
+                new ReviewedQuestions.Rule("테슬라 주가", "STOCK_NEWS"));
+        assertThat(ReviewedQuestions.hints(rules, "내 계좌 요새 어때?"))
+                .contains("PORTFOLIO_OVERVIEW").doesNotContain("테슬라");
     }
 }

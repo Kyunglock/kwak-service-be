@@ -1,6 +1,7 @@
 package com.investment.portal.api.controller.qa;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.investment.portal.application.service.qa.ReviewedQuestions;
 import com.investment.portal.application.dto.qa.MarketQuestionFollowUp;
 import com.investment.portal.application.dto.qa.MarketQuestionResponse.Source;
 import jakarta.validation.Valid;
@@ -13,6 +14,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
@@ -29,11 +31,23 @@ public class ConversationController {
     private final JdbcTemplate db;
     private final ObjectMapper json;
 
+    public enum Vote { UP, DOWN, NONE }
+    public enum Decision { PORTFOLIO_OVERVIEW, HOLDINGS_NEWS, MARKET_BRIEFING, STOCK_NEWS, DAY_NEWS, PERIOD_RETURN, DIVIDEND_SUMMARY, PERIOD_HIGH_LOW, MAX_DROP_DAY, MAX_GAIN_DAY, IGNORE, PENDING }
+    public record Context(@jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(365) int days,
+                          @Size(max=40) String focus, @Size(max=40) String purpose) {}
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties("decision")
     public record Turn(@NotBlank @Size(max=10000) String question,
                        @NotBlank @Size(max=100000) String answer,
                        Long portfolioId, @Size(max=100) String scope,
                        @Size(max=200) String analysis, @Size(max=10) List<Source> sources,
-                       MarketQuestionFollowUp followUp) {}
+                       MarketQuestionFollowUp followUp, UUID replyId, @Size(max=60) String intent,
+                       boolean failed, @Valid Context context, Vote vote) {
+        public Turn(String question, String answer, Long portfolioId, String scope, String analysis,
+                    List<Source> sources, MarketQuestionFollowUp followUp) {
+            this(question, answer, portfolioId, scope, analysis, sources, followUp, null, null, false, null, null);
+        }
+    }
     public record Summary(String id, String question, long timestamp) {}
 
     private <T> T withSchema(Supplier<T> query) throws IOException {
@@ -70,6 +84,7 @@ public class ConversationController {
     @PostMapping("/{id}")
     public ResponseEntity<?> append(@AuthenticationPrincipal String userId, @PathVariable UUID id,
                                     @Valid @RequestBody Turn turn) throws IOException {
+        if (turn.vote() != null) return ResponseUtil.badRequest("평가는 답변 저장 후 등록해 주세요.");
         if (turn.sources() != null && turn.sources().stream().anyMatch(source -> source == null ||
                 (source.url() != null && !source.url().matches("https?://.+")))) {
             return ResponseUtil.badRequest("출처 주소가 올바르지 않습니다.");
@@ -79,6 +94,62 @@ public class ConversationController {
         withSchema(() -> db.update("INSERT INTO tbl_assistant_turn (owner_id, conversation_id, payload) VALUES (?,?,?)",
                 userId, id.toString(), value));
         return ResponseUtil.success(id);
+    }
+
+    @PostMapping("/{id}/feedback/{replyId}")
+    public ResponseEntity<?> feedback(@AuthenticationPrincipal String userId, @PathVariable UUID id,
+                                      @PathVariable UUID replyId, @RequestParam Vote vote) throws IOException {
+        int changed = withSchema(() -> db.update("""
+                UPDATE tbl_assistant_turn SET payload=JSON_SET(payload,'$.vote',?)
+                WHERE owner_id=? AND conversation_id=? AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.replyId'))=?
+                """, vote.name(), userId, id.toString(), replyId.toString()));
+        return changed == 0 ? ResponseUtil.notFound("답변을 찾지 못했습니다.") : ResponseUtil.success(vote);
+    }
+
+    @GetMapping("/rules")
+    public ResponseEntity<?> rules(@AuthenticationPrincipal String userId) throws IOException {
+        return ResponseUtil.success(withSchema(() -> ReviewedQuestions.list(db, userId)));
+    }
+
+    public record Review(long id, String question, String answer, String intent, boolean failed,
+                         String vote, String decision, String nextQuestion, String nextIntent, long timestamp) {}
+
+    @PreAuthorize("hasRole('ADMIN')")
+    @GetMapping("/reviews")
+    public ResponseEntity<?> reviews(@RequestParam(defaultValue="0") long before) throws IOException {
+        // 다음 질문은 같은 계정과 대화에서만 찾는다. 정답 여부는 관리자가 검토한다.
+        return ResponseUtil.success(withSchema(() -> db.query("""
+                SELECT t.turn_id, JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.question')),
+                       LEFT(JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.answer')),500),
+                       NULLIF(JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.intent')), 'null'),
+                       JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.failed')),
+                       JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.vote')),
+                       JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.decision')),
+                       JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.question')),
+                       NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.intent')), 'null'), t.created_at
+                FROM tbl_assistant_turn t LEFT JOIN tbl_assistant_turn r ON r.turn_id=(
+                    SELECT MIN(n.turn_id) FROM tbl_assistant_turn n
+                    WHERE n.owner_id=t.owner_id AND n.conversation_id=t.conversation_id AND n.turn_id>t.turn_id)
+                WHERE (?=0 OR t.turn_id<?) AND (
+                    JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.failed')) IN ('true','1')
+                    OR JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.vote')) IN ('UP','DOWN')
+                    OR JSON_EXTRACT(t.payload,'$.decision') IS NOT NULL)
+                ORDER BY t.turn_id DESC LIMIT 50
+                """, (rs, n) -> new Review(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                "true".equals(rs.getString(5)) || "1".equals(rs.getString(5)), rs.getString(6), rs.getString(7),
+                rs.getString(8), rs.getString(9), rs.getTimestamp(10).getTime()), before, before)));
+    }
+
+    @PreAuthorize("hasRole('ADMIN')")
+    @PostMapping("/reviews/{turnId}")
+    public ResponseEntity<?> decide(@PathVariable long turnId, @RequestParam Decision decision) throws IOException {
+        int changed = withSchema(() -> db.update("""
+                UPDATE tbl_assistant_turn SET payload=JSON_SET(payload,'$.decision',?)
+                WHERE turn_id=? AND (JSON_UNQUOTE(JSON_EXTRACT(payload,'$.failed')) IN ('true','1')
+                    OR JSON_UNQUOTE(JSON_EXTRACT(payload,'$.vote')) IN ('UP','DOWN')
+                    OR JSON_EXTRACT(payload,'$.decision') IS NOT NULL)
+                """, decision.name(), turnId));
+        return changed == 0 ? ResponseUtil.notFound("검토할 답변이 없습니다.") : ResponseUtil.success(decision);
     }
 
     @DeleteMapping("/{id}")

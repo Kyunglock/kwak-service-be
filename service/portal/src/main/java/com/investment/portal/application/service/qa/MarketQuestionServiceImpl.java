@@ -77,6 +77,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     private final NewsService newsService;
     private final HoldingsNewsService holdingsNewsService;
     private final CollectorGatewayClient collector;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
 
     // 시황 질문에서만 구글의 기본 주식을 C주로 정한다. 매매 기록의 종목 해석에는 적용하지 않는다.
     private static final Pattern GOOGLE = Pattern.compile(
@@ -132,6 +133,12 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         } catch (RuntimeException e) {
             log.warn("명령 검색 실패, 기본 분류 사용 ({})", e.getClass().getSimpleName());
         }
+        try {
+            String reviewed = ReviewedQuestions.hints(ReviewedQuestions.list(db, userId), question);
+            if (!reviewed.isBlank()) hints = "관리자 검토 예시 (우선 참고)\n" + reviewed + "\n" + hints;
+        } catch (org.springframework.dao.DataAccessException e) {
+            log.warn("검토 예시 조회 실패, 기존 분류 사용 ({})", e.getClass().getSimpleName());
+        }
         var context = request.commandContext();
         var intent = intentParser.parse(askLlm(QuestionIntentExtractionPrompt.COMMAND,
                 "유사한 명령 예시\n" + hints + "\n\n사용자 질문\n" + question));
@@ -141,6 +148,14 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                     : periodHintResolver.resolveDay(intent.periodHint()).orElse(null);
             if (day == null) return softAnswer(null, QuestionType.UNKNOWN, UNKNOWN_MESSAGE);
             return marketBriefing(day, command);
+        }
+        if ("PORTFOLIO_OVERVIEW".equals(intent.questionType())) {
+            if (context.portfolioId() == null) {
+                return softAnswer(null, QuestionType.UNKNOWN, "분석할 포트폴리오를 선택해 주세요.");
+            }
+            // 보유 수량과 가격은 인증된 포트폴리오 API에서 가져와 화면에서 계산한다.
+            return new MarketQuestionResponse("PORTFOLIO_OVERVIEW", null,
+                    "선택한 포트폴리오의 보유 종목 흐름을 확인할게요.", List.of());
         }
         if ("HOLDINGS_NEWS".equals(intent.questionType())) {
             if (context.portfolioId() == null) {
@@ -199,6 +214,11 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         String question = normalizeGoogle(request.text().strip());
         if (request.followUp() == null && question.matches("GOOGL?\\s*[?？!]*")) {
             question = question.replaceFirst("[?？!]*$", " 뉴스");
+        }
+        var related = Pattern.compile("^([A-Za-z0-9.-]{1,20}) 최근 ([1-9][0-9]{0,2})일 뉴스와 주요 이슈 알려줘$").matcher(question);
+        if (request.followUp() == null && related.matches()) {
+            return execute(new ExtractedQuestionIntent("STOCK_NEWS", related.group(1),
+                    "최근 " + related.group(2) + "일"), question, false, null);
         }
         var simple = GOOGLE_STATUS.matcher(question);
         boolean matched = simple.matches() || simple.usePattern(SIMPLE_NEWS).matches();
@@ -446,9 +466,12 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     }
 
     private String unresolvedStockMessage(String stockName, List<StockRef> candidates) {
+        if (stockName == null || stockName.isBlank()) {
+            return "보유 종목 전체가 궁금하신가요? ‘내 포트폴리오 요약’ 또는 종목명을 알려 주세요.";
+        }
         if (candidates.isEmpty()) {
             return "'%s' 종목을 찾지 못했어요. 정확한 종목명이나 티커로 다시 알려주세요."
-                    .formatted(stockName == null ? "" : stockName);
+                    .formatted(stockName);
         }
         String names = candidates.stream().map(StockRef::stockNm).collect(Collectors.joining(", "));
         return "'%s'과 비슷한 종목이 여러 개예요: %s. 어느 종목인지 다시 말씀해 주세요.".formatted(stockName, names);

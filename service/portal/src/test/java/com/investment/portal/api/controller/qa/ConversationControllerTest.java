@@ -34,4 +34,18 @@ class ConversationControllerTest {
         assertEquals(400, api.append("alice", id, turn).getStatusCode().value());
         verifyNoInteractions(db);
     }
+
+    @Test void feedbackIsScopedToOwnerConversationAndReply() throws Exception {
+        UUID reply = UUID.randomUUID();
+        assertEquals(404, api.feedback("bob", id, reply, ConversationController.Vote.DOWN).getStatusCode().value());
+        verify(db).update(contains("owner_id=? AND conversation_id=?"), eq("DOWN"), eq("bob"),
+                eq(id.toString()), eq(reply.toString()));
+    }
+
+    @Test void clientsCannotInjectApprovedRules() throws Exception {
+        var turn = json.readValue("""
+                {"question":"q","answer":"a","decision":"PORTFOLIO_OVERVIEW"}
+                """, ConversationController.Turn.class);
+        assertEquals(false, json.writeValueAsString(turn).contains("decision"));
+    }
 }
