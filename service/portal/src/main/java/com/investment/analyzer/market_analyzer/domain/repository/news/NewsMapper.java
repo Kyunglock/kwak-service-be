@@ -16,6 +16,8 @@ import com.investment.portal.application.dto.qa.HoldingNewsRow;
 @Mapper
 public interface NewsMapper {
 
+    List<MarketNewsRow> findArticleBodies(@Param("ids") List<Long> ids);
+
     List<HoldingNewsRow> findHoldingNews(@Param("userId") String userId,
                                          @Param("portfolioId") Long portfolioId,
                                          @Param("start") LocalDateTime start,

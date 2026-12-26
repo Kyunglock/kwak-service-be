@@ -80,4 +80,21 @@ class HoldingsNewsServiceTest {
         when(ai.chat(anyString(), anyString())).thenThrow(new RuntimeException());
         assertThat(service.answer("user", 1L).answer()).contains("기사 제목", "Headline");
     }
+
+    @Test void singleHoldingGetsBodyAndMultipleHoldingsStayBrief() {
+        var article = new HoldingNewsRow("AAPL", null, "News", "a".repeat(350) + "details",
+                "Source", "https://example.org/a", LocalDateTime.now());
+        when(mapper.findHoldingNews(eq("user"), eq(1L), any(), any())).thenReturn(List.of(article));
+        when(mapper.findHoldingNews(eq("user"), eq(2L), any(), any())).thenReturn(List.of(article, row("MSFT", "Other")));
+        when(ai.chat(anyString(), anyString())).thenReturn(new AiGatewayClient.ChatResponse("{}", 0, 0));
+        service.answer("user", 1L);
+        verify(ai).chat(contains("3~5문장"), contains("details"));
+        service.answer("user", 2L);
+        verify(ai).chat(contains("한 문장"), org.mockito.ArgumentMatchers.<String>argThat(s -> !s.contains("details")));
+        var result = service.answer("user", 2L, true, "AAPL");
+        verify(ai).chat(contains("5~8문장"), contains("details"));
+        assertThat(result.answer()).contains("기사 발췌").doesNotContain("MSFT");
+        assertThat(service.answer("user", 2L, true, "OTHER").sources()).isEmpty();
+        verifyNoMoreInteractions(ai);
+    }
 }

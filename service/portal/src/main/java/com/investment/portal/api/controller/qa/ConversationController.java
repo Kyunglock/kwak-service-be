@@ -33,6 +33,8 @@ public class ConversationController {
 
     public enum Vote { UP, DOWN, NONE }
     public enum Decision { PORTFOLIO_OVERVIEW, HOLDINGS_NEWS, MARKET_BRIEFING, STOCK_NEWS, DAY_NEWS, PERIOD_RETURN, DIVIDEND_SUMMARY, PERIOD_HIGH_LOW, MAX_DROP_DAY, MAX_GAIN_DAY, IGNORE, PENDING }
+    public record News(@NotBlank @Size(max=500) String query, boolean holdings,
+                       @Size(max=40) String ticker, boolean detailed) {}
     public record Context(@jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(365) int days,
                           @Size(max=40) String focus, @Size(max=40) String purpose) {}
 
@@ -42,10 +44,10 @@ public class ConversationController {
                        Long portfolioId, @Size(max=100) String scope,
                        @Size(max=200) String analysis, @Size(max=10) List<Source> sources,
                        MarketQuestionFollowUp followUp, UUID replyId, @Size(max=60) String intent,
-                       boolean failed, @Valid Context context, Vote vote) {
+                       boolean failed, @Valid Context context, Vote vote, @Valid News news) {
         public Turn(String question, String answer, Long portfolioId, String scope, String analysis,
                     List<Source> sources, MarketQuestionFollowUp followUp) {
-            this(question, answer, portfolioId, scope, analysis, sources, followUp, null, null, false, null, null);
+            this(question, answer, portfolioId, scope, analysis, sources, followUp, null, null, false, null, null, null);
         }
     }
     public record Summary(String id, String question, long timestamp) {}
