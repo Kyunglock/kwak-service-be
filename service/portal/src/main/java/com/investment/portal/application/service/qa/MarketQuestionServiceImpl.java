@@ -50,7 +50,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     private static final DateTimeFormatter SOURCE_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     /** 기사 본문이 긴 경우(본문 보강된 시황 기사 등) 서술 프롬프트가 길어지지 않게 자른다. */
-    static final int NEWS_CONTENT_MAX_CHARS = 600;
+    static final int NEWS_CONTENT_MAX_CHARS = 1400;
 
     static final String UNKNOWN_MESSAGE = """
             주식과 투자 관련 질문에 답할 수 있어요. 이렇게 물어봐 주세요.
@@ -110,7 +110,9 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         try {
             MarketQuestionResponse response;
             if (request.holdingsNewsPortfolioId() != null) {
-                response = holdingsNewsService.answer(userId, request.holdingsNewsPortfolioId());
+                response = request.wantsDetails() || request.holdingTicker() != null
+                        ? holdingsNewsService.answer(userId, request.holdingsNewsPortfolioId(), request.wantsDetails(), request.holdingTicker())
+                        : holdingsNewsService.answer(userId, request.holdingsNewsPortfolioId());
             } else if (request.commandContext() != null && request.followUp() == null) {
                 response = resolveCommand(userId, request);
             } else {
@@ -161,7 +163,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             if (context.portfolioId() == null) {
                 return softAnswer(null, QuestionType.UNKNOWN, "보유 종목을 확인할 포트폴리오를 선택해 주세요.");
             }
-            var result = holdingsNewsService.answer(userId, context.portfolioId(), false);
+            var result = holdingsNewsService.answer(userId, context.portfolioId(), request.wantsDetails(), request.holdingTicker());
             return result.sources().isEmpty() ? result : command.remember(result);
         }
         if (QuestionType.fromRaw(intent.questionType()) == QuestionType.UNKNOWN) {
@@ -180,10 +182,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                     new ExtractedQuestionIntent(intent.questionType(), null, intent.periodHint()));
         }
         return execute(new ExtractedQuestionIntent(intent.questionType(), stock, intent.periodHint()),
-                question, true, command);
+                question, true, command, request.wantsDetails());
     }
 
-    /** 분류에 AI를 이미 사용한 요청은 검증된 조회 결과로 답하고, 완료된 명령의 유형만 기억한다. */
+    /** 완료된 명령의 유형만 기억한다. 뉴스는 같은 조회에서 얻은 기사를 바탕으로 설명한다. */
     private record Command(CollectorGatewayClient collector, String userId, String question) {
         MarketQuestionResponse remember(MarketQuestionResponse result) {
             try {
@@ -218,7 +220,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         var related = Pattern.compile("^([A-Za-z0-9.-]{1,20}) 최근 ([1-9][0-9]{0,2})일 뉴스와 주요 이슈 알려줘$").matcher(question);
         if (request.followUp() == null && related.matches()) {
             return execute(new ExtractedQuestionIntent("STOCK_NEWS", related.group(1),
-                    "최근 " + related.group(2) + "일"), question, false, null);
+                    "최근 " + related.group(2) + "일"), question, false, null, request.wantsDetails());
         }
         var simple = GOOGLE_STATUS.matcher(question);
         boolean matched = simple.matches() || simple.usePattern(SIMPLE_NEWS).matches();
@@ -229,11 +231,11 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                         simple.group(1) != null ? simple.group(1) : simple.group(3))
                 : mergeFollowUp(intentParser.parse(askLlm(QuestionIntentExtractionPrompt.SYSTEM,
                         QuestionIntentExtractionPrompt.USER_PREFIX + question)), request.followUp());
-        return execute(extracted, question, daily, null);
+        return execute(extracted, question, daily, null, request.wantsDetails());
     }
 
     private MarketQuestionResponse execute(ExtractedQuestionIntent extracted, String question,
-                                           boolean daily, Command command) {
+                                           boolean daily, Command command, boolean detailed) {
         QuestionType type = QuestionType.fromRaw(extracted.questionType());
 
         if (type == QuestionType.UNKNOWN) {
@@ -251,10 +253,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         String stockNm = resolution.stockNm();
 
         if (type == QuestionType.DAY_NEWS) {
-            return answerDayNews(stockCd, stockNm, extracted, question, daily, command);
+            return answerDayNews(stockCd, stockNm, extracted, question, daily, command, detailed);
         }
         if (type == QuestionType.STOCK_NEWS) {
-            return answerStockNews(stockCd, stockNm, extracted.periodHint(), question, command);
+            return answerStockNews(stockCd, stockNm, extracted.periodHint(), question, command, detailed);
         }
 
         PeriodHintResolver.DateRange range = periodHintResolver.resolve(extracted.periodHint());
@@ -329,11 +331,11 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
      * 셋 다 없으면 LLM 을 부르지 않는다 — 근거 없이 서술을 시키면 지어낼 여지만 남는다.
      */
     private MarketQuestionResponse answerDayNews(String stockCd, String stockNm, ExtractedQuestionIntent extracted,
-                                                 String question, boolean daily, Command command) {
+                                                 String question, boolean daily, Command command, boolean detailed) {
         Optional<LocalDate> day = periodHintResolver.resolveDay(extracted.periodHint());
         if (day.isEmpty() && periodHintResolver.isRecentHint(extracted.periodHint())) {
             // "요즘", "이번 주"를 하루 질문으로 분류한 경우 — 되묻지 않고 최근 소식으로 답한다
-            return answerStockNews(stockCd, stockNm, extracted.periodHint(), question, command);
+            return answerStockNews(stockCd, stockNm, extracted.periodHint(), question, command, detailed);
         }
         if (day.isEmpty()) {
             return reAsk(stockNm, QuestionType.DAY_NEWS,
@@ -341,9 +343,13 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                     MarketQuestionFollowUp.AWAITING_DATE, extracted);
         }
         LocalDate date = day.get();
+        List<MarketNewsRow> linked = List.of();
         if (daily) {
             List<MarketNewsRow> cached = marketNewsLookupService.findDailySummary(stockCd, date);
             if (!cached.isEmpty()) {
+                linked = marketNewsLookupService.articleBodies(cached.stream().map(MarketNewsRow::getId).toList());
+            }
+            if (!cached.isEmpty() && linked.isEmpty()) {
                 String displayName = switch (stockCd) {
                     case "GOOG" -> "알파벳 C (GOOG)";
                     case "GOOGL" -> "알파벳 A (GOOGL)";
@@ -357,7 +363,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
         // 시작일=종료일로 부르면 그날 하루의 전일 대비 등락이 나온다(LAG 은 기간 밖 전일까지 본다)
         Optional<StockPriceMoveRow> move = stockPriceHistoryMapper.findMaxChangeDay(stockCd, date, date, "DROP");
-        List<MarketNewsRow> news = marketNewsLookupService.findNewsForDate(stockCd, stockNm, date);
+        List<MarketNewsRow> news = linked.isEmpty() ? marketNewsLookupService.findNewsForDate(stockCd, stockNm, date) : linked;
         List<SecFilingRow> filings = marketNewsLookupService.findFilingsForDate(stockCd, date);
 
         if (move.isEmpty() && news.isEmpty() && filings.isEmpty()) {
@@ -369,11 +375,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         String facts = move
                 .map(m -> moveFacts(stockNm, m, direction(m.getChangePct())))
                 .orElseGet(() -> noTradeFacts(stockNm, date));
-        if (command != null) return command.facts(QuestionType.DAY_NEWS, stockNm, facts, sources(news, filings));
         String userMessage = "FACTS:\n" + facts
                 + section("NEWS", newsFacts(news))
                 + section("FILINGS", filingFacts(filings));
-        return narrate(QuestionType.DAY_NEWS, stockNm, userMessage, sources(news, filings));
+        return narrateNews(QuestionType.DAY_NEWS, stockNm, userMessage, sources(news, filings), command, detailed);
     }
 
     /**
@@ -382,7 +387,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
      * 검색이 비거나 실패하면(한국 종목, 색인 시작일 이전 기간, collector 장애) 기간 마지막 날의
      * 기사·공시를 기존 경로(종목 연결 → 키워드 → 즉석 수집)로 찾는다. 그래도 없으면 LLM 을 부르지 않는다.
      */
-    private MarketQuestionResponse answerStockNews(String stockCd, String stockNm, String periodHint, String question, Command command) {
+    private MarketQuestionResponse answerStockNews(String stockCd, String stockNm, String periodHint, String question, Command command, boolean detailed) {
         PeriodHintResolver.DateRange range = periodHintResolver.resolveRecent(periodHint);
         String period = range.start().equals(range.end())
                 ? range.start().format(DATE_FMT)
@@ -392,14 +397,14 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         List<CollectorGatewayClient.SearchHit> hits =
                 marketNewsLookupService.searchStockNews(stockCd, query, range.start(), range.end());
         if (!hits.isEmpty()) {
-            if (command != null) return command.facts(QuestionType.STOCK_NEWS, stockNm,
-                    periodFacts(stockNm, period), hitSources(hits));
             List<CollectorGatewayClient.SearchHit> newsHits = hits.stream().filter(h -> !"FILING".equals(h.kind())).toList();
             List<CollectorGatewayClient.SearchHit> filingHits = hits.stream().filter(h -> "FILING".equals(h.kind())).toList();
+            var bodies = marketNewsLookupService.articleBodies(newsHits.stream()
+                    .map(CollectorGatewayClient.SearchHit::id).toList());
             String userMessage = "FACTS:\n" + periodFacts(stockNm, period)
-                    + section("NEWS", hitFacts(newsHits))
-                    + section("FILINGS", hitFacts(filingHits));
-            return narrate(QuestionType.STOCK_NEWS, stockNm, userMessage, hitSources(hits));
+                    + section("NEWS", hitFacts(newsHits, bodies, detailed))
+                    + section("FILINGS", hitFacts(filingHits, List.of(), detailed));
+            return narrateNews(QuestionType.STOCK_NEWS, stockNm, userMessage, hitSources(hits), command, detailed);
         }
 
         LocalDate lastDay = range.end();
@@ -409,13 +414,11 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             return softAnswer(stockNm, QuestionType.STOCK_NEWS,
                     "%s의 %s 소식을 찾지 못했어요. 아직 모인 기사가 없을 수 있어요.".formatted(stockNm, period));
         }
-        if (command != null) return command.facts(QuestionType.STOCK_NEWS, stockNm,
-                periodFacts(stockNm, lastDay.format(DATE_FMT)), sources(news, filings));
         String userMessage = "FACTS:\n" + periodFacts(stockNm, period)
                 + "- 참고: 기간 전체에서는 찾지 못해 " + lastDay.format(DATE_FMT) + " 하루의 기사·공시만 모았습니다\n"
                 + section("NEWS", newsFacts(news))
                 + section("FILINGS", filingFacts(filings));
-        return narrate(QuestionType.STOCK_NEWS, stockNm, userMessage, sources(news, filings));
+        return narrateNews(QuestionType.STOCK_NEWS, stockNm, userMessage, sources(news, filings), command, detailed);
     }
 
     private MarketQuestionResponse marketBriefing(LocalDate date) {
@@ -438,6 +441,16 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         var result = new MarketQuestionResponse("MARKET_BRIEFING", null,
                 notice + briefing.summaryDt().format(DATE_FMT) + " 미국 증시 요약 (한국 시간)\n" + briefing.summary(), sources);
         return command == null ? result : command.remember(result);
+    }
+
+    private MarketQuestionResponse narrateNews(QuestionType type, String stock, String facts,
+                                               List<MarketQuestionResponse.Source> sources,
+                                               Command command, boolean detailed) {
+        String instruction = detailed
+                ? "뉴스 설명 요청: 기사별 구체적인 근거, 사건의 경과, 인용된 분석과 향후 일정을 포함해 자료가 충분하면 6~10문장으로 상세히 설명하세요."
+                : "뉴스 설명 요청: 제목만 나열하지 말고 기사 내용을 중심으로 자료가 충분하면 4~6문장으로 설명하세요.";
+        var result = narrate(type, stock, facts + "\n\n" + instruction, sources);
+        return command == null || result.sources().isEmpty() ? result : command.remember(result);
     }
 
     private MarketQuestionResponse narrate(QuestionType type, String stockNm, String userMessage,
@@ -594,7 +607,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     }
 
     /** 검색 결과를 서술 프롬프트용 목록으로. 공시 제목에는 이미 종목·서식·항목 이름이 들어 있다. */
-    private String hitFacts(List<CollectorGatewayClient.SearchHit> hits) {
+    private String hitFacts(List<CollectorGatewayClient.SearchHit> hits, List<MarketNewsRow> bodies, boolean detailed) {
         StringBuilder sb = new StringBuilder();
         int i = 1;
         for (CollectorGatewayClient.SearchHit h : hits) {
@@ -606,8 +619,14 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                 sb.append(" (").append(meta).append(")");
             }
             sb.append("\n");
-            if (h.summary() != null && !h.summary().isBlank()) {
-                sb.append("   ").append(abbreviate(h.summary().strip(), NEWS_CONTENT_MAX_CHARS)).append("\n");
+            String summary = h.summary() == null ? "" : h.summary().strip();
+            String content = bodies.stream()
+                    .filter(row -> row.getId() != null && row.getId().equals(h.id())
+                            && (h.title().equals(row.getTitle()) || (h.url() != null && h.url().equals(row.getUrl()))))
+                    .map(MarketNewsRow::getContent).filter(body -> body != null && body.length() > summary.length())
+                    .findFirst().orElse(summary);
+            if (!content.isBlank()) {
+                sb.append("   ").append(abbreviate(content.strip(), detailed ? 2200 : NEWS_CONTENT_MAX_CHARS)).append("\n");
             }
         }
         return sb.toString();

@@ -899,4 +899,17 @@ class MarketQuestionServiceTest {
         assertThat(ReviewedQuestions.hints(rules, "내 계좌 요새 어때?"))
                 .contains("PORTFOLIO_OVERVIEW").doesNotContain("테슬라");
     }
+
+    @Test void detailedDayNewsUsesArticlesInsteadOfOnlyCachedSummary() {
+        stubApple();
+        when(marketNewsLookupService.findDailySummary("AAPL", KST_TODAY)).thenReturn(
+                List.of(MarketNewsRow.builder().id(42L).content("기존 요약").build()));
+        when(marketNewsLookupService.articleBodies(List.of(42L))).thenReturn(
+                List.of(MarketNewsRow.builder().title("기사").content("기사에 담긴 배경").build()));
+        stubAnswer("상세한 뉴스");
+        var response = service.ask(USER, new MarketQuestionRequest("오늘 애플 뉴스", null, null, null, true, null));
+        assertThat(response.answer()).contains("상세한 뉴스");
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM),
+                org.mockito.ArgumentMatchers.argThat(s -> s.contains("기사에 담긴 배경") && s.contains("6~10문장")));
+    }
 }

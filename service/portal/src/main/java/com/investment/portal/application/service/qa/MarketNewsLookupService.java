@@ -40,6 +40,18 @@ public class MarketNewsLookupService {
     private final StockResolveMapper stockResolveMapper;
     private final SecFilingMapper secFilingMapper;
 
+    /** 요약에 쓰인 기사만 다시 조회한다. 본문이 없으면 기존 요약을 유지한다. */
+    List<MarketNewsRow> articleBodies(List<Long> ids) {
+        var keys = ids.stream().filter(java.util.Objects::nonNull).distinct().limit(SEARCH_LIMIT).toList();
+        if (keys.isEmpty()) return List.of();
+        try {
+            return newsMapper.findArticleBodies(keys);
+        } catch (org.springframework.dao.DataAccessException e) {
+            log.warn("기사 본문 조회 실패. 저장된 요약 사용 ({})", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
     public List<MarketNewsRow> findDailySummary(String stockCd, LocalDate date) {
         if (KR_TICKER.matcher(stockCd).matches()) {
             return List.of();

@@ -89,6 +89,14 @@
          LIMIT #{limit}
     </select>
 
+    <select id="findArticleBodies" resultType="com.investment.portal.application.dto.qa.MarketNewsRow">
+        SELECT id, title, LEFT(content, 2200) AS content, source, url, published_at
+          FROM news_article
+         WHERE id IN
+         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+           AND TRIM(content) &lt;> ''
+    </select>
+
     <select id="findDailySummary" resultType="com.investment.portal.application.dto.qa.MarketNewsRow">
         SELECT a.id, a.title, s.summary AS content, a.source, a.url, a.published_at
           FROM stock_daily_summary s
@@ -117,7 +125,7 @@
                AND TRIM(a.title) &lt;> ''
         )
         SELECT h.ticker, COALESCE(c.company_name_ko, c.company_name) AS name,
-               a.title, LEFT(a.content, 240) AS snippet, a.source, a.url, a.published_at AS publishedAt
+               a.title, LEFT(a.content, 1800) AS snippet, a.source, a.url, a.published_at AS publishedAt
           FROM holdings h
           LEFT JOIN tbl_companies c ON c.ticker = h.ticker
           LEFT JOIN ranked r ON r.ticker = h.ticker AND r.rn &lt;= 2

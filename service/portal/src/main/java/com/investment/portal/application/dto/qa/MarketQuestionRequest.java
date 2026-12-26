@@ -22,8 +22,19 @@ public record MarketQuestionRequest(
         @jakarta.validation.constraints.Positive Long holdingsNewsPortfolioId,
 
         @Schema(description = "규칙으로 구분되지 않은 입력의 선택 정보")
-        @Valid CommandContext commandContext
+        @Valid CommandContext commandContext,
+        boolean detailedNews,
+        @Size(max=40) String holdingTicker
 ) {
+    public MarketQuestionRequest(String text, MarketQuestionFollowUp followUp, Long holdingsNewsPortfolioId,
+                                 CommandContext commandContext) {
+        this(text, followUp, holdingsNewsPortfolioId, commandContext, false, null);
+    }
+
+    public boolean wantsDetails() {
+        return detailedNews || text.matches("(?s).*(자세|상세|구체적|심층|깊게).*");
+    }
+
     public record CommandContext(@jakarta.validation.constraints.Positive Long portfolioId,
                                  @Size(max = 20) String stockCd) {}
 
