@@ -61,6 +61,7 @@ final class QuestionIntentExtractionPrompt {
 
     static final String COMMAND = TEMPLATE.formatted("""
             MARKET_BRIEFING - 미국 증시 전체의 오늘 또는 어제 하루 요약
+            PORTFOLIO_OVERVIEW - 내 계좌, 가진 주식, 보유 종목 전체의 근황·성과·흐름. 예: 내가 가진 종목들 요새 어때? stockName은 null.
             HOLDINGS_NEWS - 내 보유 종목 전체의 최근 하루 뉴스
             """) + """
             검색된 예시는 분류 참고용입니다. 예시의 종목과 기간을 복사하지 마세요.
