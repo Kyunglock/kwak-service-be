@@ -21,7 +21,7 @@ import java.util.List;
  * 1. DB에서 종목별 최근 종가 일괄 조회
  * 2. 캐시 업데이트 (StockPriceCacheStore) — REST 가격 조회용
  *
- * (실시간 SSE 푸시 로직은 제거됨)
+ * 종가 저장은 거래소 날짜를 제공하는 collector가 담당한다. DB에서 읽은 가격을 서버 날짜로 다시 저장하지 않는다.
  */
 @Slf4j
 @Component
