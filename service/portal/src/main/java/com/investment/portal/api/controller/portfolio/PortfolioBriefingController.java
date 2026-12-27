@@ -32,11 +32,11 @@ public class PortfolioBriefingController {
         return ResponseUtil.success(articles);
     }
 
+    /** 저장된 호재/악재는 브리핑 기간과 관계없이 종목별 최신 분석분을 보여 준다. */
     @GetMapping("/{portfolioId}/briefing-catalysts")
-    public ResponseEntity<?> catalysts(@AuthenticationPrincipal String userId, @PathVariable Long portfolioId,
-                                       @RequestParam LocalDate start, @RequestParam LocalDate end) {
-        if (!valid(userId, start, end)) return ResponseEntity.badRequest().build();
-        var rows = newsMapper.findHoldingCatalysts(userId, portfolioId, start, end).stream()
+    public ResponseEntity<?> catalysts(@AuthenticationPrincipal String userId, @PathVariable Long portfolioId) {
+        if (userId == null) return ResponseEntity.badRequest().build();
+        var rows = newsMapper.findHoldingCatalysts(userId, portfolioId).stream()
                 .filter(row -> row.title() != null && !row.title().isBlank())
                 .map(row -> new Catalyst(row.ticker(), row.name(), row.catalystType(), row.title(), row.detail(),
                         row.impact() == null ? 2 : row.impact(), row.baseDt() == null ? null : row.baseDt().toString()))

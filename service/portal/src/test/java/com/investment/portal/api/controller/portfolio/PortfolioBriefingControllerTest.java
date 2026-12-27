@@ -17,21 +17,18 @@ class PortfolioBriefingControllerTest {
     final LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
 
     @Test void returnsCatalystsWithDefaultsAndSkipsBlankTitles() {
-        when(mapper.findHoldingCatalysts("alice", 1L, today.minusDays(1), today)).thenReturn(List.of(
+        when(mapper.findHoldingCatalysts("alice", 1L)).thenReturn(List.of(
                 new HoldingCatalystRow("AAPL", "애플", "POSITIVE", "실적 상회", "설명", 3, today),
                 new HoldingCatalystRow("AAPL", "애플", "NEGATIVE", " ", null, 1, today),
                 new HoldingCatalystRow("NVDA", null, "NEGATIVE", "수출 규제", null, null, null)));
-        var body = (RokResponse<?>) api.catalysts("alice", 1L, today.minusDays(1), today).getBody();
+        var body = (RokResponse<?>) api.catalysts("alice", 1L).getBody();
         assertEquals(List.of(
                 new Catalyst("AAPL", "애플", "POSITIVE", "실적 상회", "설명", 3, today.toString()),
                 new Catalyst("NVDA", null, "NEGATIVE", "수출 규제", null, 2, null)), body.getData());
     }
 
-    @Test void rejectsInvalidRequestsBeforeQuerying() {
-        assertEquals(400, api.catalysts(null, 1L, today, today).getStatusCode().value());
-        assertEquals(400, api.catalysts("alice", 1L, today, today.plusDays(1)).getStatusCode().value());
-        assertEquals(400, api.catalysts("alice", 1L, today.minusDays(90), today).getStatusCode().value());
-        assertEquals(400, api.catalysts("alice", 1L, today, today.minusDays(1)).getStatusCode().value());
+    @Test void rejectsAnonymousBeforeQuerying() {
+        assertEquals(400, api.catalysts(null, 1L).getStatusCode().value());
         verifyNoInteractions(mapper);
     }
 }

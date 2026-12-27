@@ -133,12 +133,9 @@
          ORDER BY h.ticker, r.rn
     </select>
     <!--
-        보유 종목의 호재/악재(stock_catalyst). 분석은 최근 뉴스로 매일 다시 돌고 (ticker, base_dt) 단위로
-        통째 교체되므로 base_dt 하나가 한 묶음이다. 브리핑 기간(보통 직전 거래일)보다 뒤에 분석되는 게
-        보통이라 근거 기간 겹침으로 거르면 다 빠진다. 종목별로
-          1) 종료일 ~ 종료일+7일 사이 가장 먼저 분석된 묶음 (그 기간 직후의 판단)
-          2) 없으면 기간 안에서 가장 최근 묶음
-        을 쓴다. stock_catalyst 는 0900_ai_ci, 포트폴리오·회사 테이블은 general_ci 라 조인마다 맞춘다.
+        보유 종목의 호재/악재(stock_catalyst). 브리핑 기간과 관계없이 종목별 가장 최근 분석 묶음을 쓴다
+        (분석은 (ticker, base_dt) 단위로 통째 교체되므로 base_dt 하나가 한 묶음).
+        stock_catalyst 는 0900_ai_ci, 포트폴리오·회사 테이블은 general_ci 라 조인마다 맞춘다.
     -->
     <select id="findHoldingCatalysts" resultType="com.investment.portal.application.dto.qa.HoldingCatalystRow">
         WITH holdings AS (
@@ -149,19 +146,16 @@
                AND p.use_yn = 'Y' AND pi.use_yn = 'Y' AND pi.hold_qty > 0
         ), hits AS (
             SELECT s.id, s.ticker, s.catalyst_type, s.title, LEFT(s.detail, 500) AS detail, s.impact, s.base_dt,
-                   MIN(CASE WHEN s.base_dt >= #{end} THEN s.base_dt END) OVER (PARTITION BY s.ticker) AS after_dt,
                    MAX(s.base_dt) OVER (PARTITION BY s.ticker) AS latest_dt
               FROM holdings h
               JOIN stock_catalyst s ON s.ticker = h.ticker COLLATE utf8mb4_0900_ai_ci
-             WHERE s.base_dt >= #{start}
-               AND s.base_dt &lt;= DATE_ADD(#{end}, INTERVAL 7 DAY)
-               AND s.catalyst_type IN ('POSITIVE', 'NEGATIVE')
+             WHERE s.catalyst_type IN ('POSITIVE', 'NEGATIVE')
         )
         SELECT x.ticker, COALESCE(c.company_name_ko, c.company_name) AS name,
                x.catalyst_type AS catalystType, x.title, x.detail, x.impact, x.base_dt AS baseDt
           FROM hits x
           LEFT JOIN tbl_companies c ON c.ticker = x.ticker COLLATE utf8mb4_general_ci
-         WHERE x.base_dt = COALESCE(x.after_dt, x.latest_dt)
+         WHERE x.base_dt = x.latest_dt
          ORDER BY x.impact DESC, x.ticker, x.id
     </select>
 </mapper>
