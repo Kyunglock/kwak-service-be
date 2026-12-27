@@ -24,11 +24,9 @@ public interface NewsMapper {
                                          @Param("start") LocalDateTime start,
                                          @Param("end") LocalDateTime end);
 
-    /** 보유 종목의 기간 내 호재/악재, 종목별 최신 분석분만 (stock_catalyst) */
+    /** 보유 종목 호재/악재: 기간과 무관하게 종목별 최신 분석분 (stock_catalyst) */
     List<HoldingCatalystRow> findHoldingCatalysts(@Param("userId") String userId,
-                                                  @Param("portfolioId") Long portfolioId,
-                                                  @Param("start") LocalDate start,
-                                                  @Param("end") LocalDate end);
+                                                  @Param("portfolioId") Long portfolioId);
 
     /** 기준일(없으면 전체)까지 가장 최근 시황 요약 1건 (주말/휴장일에는 지난 거래일 요약) */
     Optional<MarketSummary> findLatestSummary(@Param("asOf") LocalDate asOf);
