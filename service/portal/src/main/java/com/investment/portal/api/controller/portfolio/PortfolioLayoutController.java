@@ -24,7 +24,7 @@ public class PortfolioLayoutController {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private static final Set<String> REQUIRED = Set.of("summary", "trend", "allocation", "stocks", "history");
-    private static final Set<String> OPTIONAL = Set.of("dividends", "monthlyDividends");
+    private static final Set<String> OPTIONAL = Set.of("dividends", "monthlyDividends", "stockAllocation", "currencyAllocation", "stockDetail");
 
     public record Card(String i, int x, int y, int w, int h, boolean hidden) {}
     public record Layout(int cols, List<Card> cards) {

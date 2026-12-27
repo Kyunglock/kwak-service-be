@@ -40,6 +40,16 @@ class PortfolioLayoutControllerTest {
         assertFalse(new Layout(12, cards).valid());
     }
 
+    @Test void acceptsSplitCardsAlongsideLegacyLayout() {
+        var cards = new java.util.ArrayList<>(layout.cards());
+        for (String id : List.of("stockAllocation", "currencyAllocation", "stockDetail", "dividends", "monthlyDividends")) {
+            cards.add(new Card(id, 0, cards.size() * 10, 4, 10, false));
+        }
+        assertTrue(new Layout(12, cards).valid());
+        cards.add(cards.get(5));
+        assertFalse(new Layout(12, cards).valid());
+    }
+
     @Test void rejectsInvalidLayoutBeforeWriting() throws Exception {
         assertTrue(layout.valid());
         assertFalse(new Layout(2, layout.cards()).valid());

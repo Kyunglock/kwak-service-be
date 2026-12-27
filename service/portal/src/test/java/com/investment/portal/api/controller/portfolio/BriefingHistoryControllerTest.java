@@ -25,6 +25,12 @@ class BriefingHistoryControllerTest {
         verify(db).update(contains("BINARY p.user_id=BINARY ?"), eq(value), eq(value), any(), eq(1L), eq("bob"));
     }
 
+    @Test void acceptsAllTenCards() {
+        var section = snapshot.sections().get(0);
+        assertTrue(new Snapshot(start, start, java.util.Collections.nCopies(10, section), List.of()).valid());
+        assertFalse(new Snapshot(start, start, java.util.Collections.nCopies(11, section), List.of()).valid());
+    }
+
     @Test void rejectsInvalidPeriodsBeforeWriting() throws Exception {
         for (int days : new int[]{-1,90}) {
             var invalid = new Snapshot(start, start.plusDays(days), List.of(), List.of());

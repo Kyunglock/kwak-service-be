@@ -29,7 +29,7 @@ public class BriefingHistoryController {
                            List<PortfolioBriefingController.Article> news) {
         boolean valid() {
             return start != null && end != null && !end.isBefore(start) && !end.isAfter(start.plusDays(89))
-                    && sections != null && sections.size() <= 7 && (news == null || news.size() <= 6)
+                    && sections != null && sections.size() <= 10 && (news == null || news.size() <= 6)
                     && sections.stream().allMatch(s -> s != null && s.label != null && s.text != null)
                     && (news == null || news.stream().allMatch(a -> a != null && a.title() != null));
         }
