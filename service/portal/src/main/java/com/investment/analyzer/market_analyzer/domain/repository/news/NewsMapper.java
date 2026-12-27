@@ -24,7 +24,7 @@ public interface NewsMapper {
                                          @Param("start") LocalDateTime start,
                                          @Param("end") LocalDateTime end);
 
-    /** 보유 종목의 기간 내 호재/악재, 종목별 최신 분석분만 (stock_catalyst) */
+    /** 보유 종목 호재/악재: 종목별로 기간 종료 직후(7일 내) 첫 분석분, 없으면 기간 내 최신분 (stock_catalyst) */
     List<HoldingCatalystRow> findHoldingCatalysts(@Param("userId") String userId,
                                                   @Param("portfolioId") Long portfolioId,
                                                   @Param("start") LocalDate start,

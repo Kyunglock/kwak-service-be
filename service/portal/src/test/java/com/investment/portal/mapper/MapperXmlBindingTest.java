@@ -108,8 +108,8 @@ class MapperXmlBindingTest {
         assertThat(catalysts).contains("p.user_id = ?", "pi.hold_qty > 0",
                 "s.ticker = h.ticker COLLATE utf8mb4_0900_ai_ci",
                 "c.ticker = x.ticker COLLATE utf8mb4_general_ci",
-                "COALESCE(s.period_to, s.base_dt) >= ?", "COALESCE(s.period_from, s.base_dt) <= ?",
-                "x.base_dt = x.latest_dt");
+                "s.base_dt >= ?", "s.base_dt <= DATE_ADD(?, INTERVAL 7 DAY)",
+                "x.base_dt = COALESCE(x.after_dt, x.latest_dt)");
 
         String dailySql = config.getMappedStatement(ns + "findDailySummary")
                 .getBoundSql(Map.of("date", LocalDate.of(2026, 12, 12), "ticker", "AAPL")).getSql();
