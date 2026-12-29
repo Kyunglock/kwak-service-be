@@ -13,6 +13,7 @@ import com.investment.portal.application.dto.qa.SecFilingRow;
 import com.investment.portal.application.dto.stock.StockPriceMoveRow;
 import com.investment.portal.application.service.trade.StockResolver;
 import com.investment.portal.domain.entity.history.stockPrice.StockPriceHistory;
+import com.investment.portal.domain.repository.stock.StockAliasMapper;
 import com.investment.portal.domain.repository.stock.StockPriceHistoryMapper;
 import com.investment.portal.domain.repository.stock.StockRef;
 import kwak.common.ai.AiGatewayClient;
@@ -57,6 +58,7 @@ class MarketQuestionServiceTest {
     @Mock NewsService newsService;
     @Mock AiGatewayClient aiGatewayClient;
     @Mock StockResolver stockResolver;
+    @Mock StockAliasMapper stockAliasMapper;
     @Mock StockPriceHistoryMapper stockPriceHistoryMapper;
     @Mock DividendHistoryMapper dividendHistoryMapper;
     @Mock MarketNewsLookupService marketNewsLookupService;
@@ -69,7 +71,7 @@ class MarketQuestionServiceTest {
         // 의도추출 파서 / 기간해석은 실제 구현을 쓴다 — TradeCaptureServiceTest 와 같은 이유로,
         // LLM 응답 -> 질의 파라미터 변환까지가 이 기능의 본체라서 mock 으로 끊으면 안 된다.
         service = new MarketQuestionServiceImpl(
-                aiGatewayClient, stockResolver, new PeriodHintResolver(),
+                aiGatewayClient, stockResolver, new StockAliasService(stockResolver, stockAliasMapper), new PeriodHintResolver(),
                 new QuestionIntentParser(new ObjectMapper()),
                 stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService, collector, db);
     }
@@ -196,6 +198,100 @@ class MarketQuestionServiceTest {
         assertThat(result.followUp().stockName()).isNull();
         verifyNoInteractions(stockResolver);
         verify(collector, never()).rememberCommand(any(), any(), any());
+    }
+
+    // ── 질문 속 종목 우선 / 별칭 ─────────────────────────────────────────────────
+
+    private static final StockResolver.Resolution NOT_FOUND = new StockResolver.Resolution(null, null, List.of());
+
+    private MarketQuestionRequest withTeslaSelected(String text) {
+        return new MarketQuestionRequest(text, null, null, new MarketQuestionRequest.CommandContext(7L, "TSLA"));
+    }
+
+    private void stubDayNews(String stockCd, String stockNm) {
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(marketNewsLookupService.findNewsForDate(eq(stockCd), eq(stockNm), any()))
+                .thenReturn(List.of(MarketNewsRow.builder().title("news").build()));
+        stubAnswer("어제 소식이에요.");
+    }
+
+    @Test
+    void 선택한_종목보다_질문에_적은_종목으로_답한다() {
+        classify("DAY_NEWS", "애플", "어제");
+        stubApple();
+        stubDayNews("AAPL", "애플");
+
+        var res = service.ask(USER, withTeslaSelected("애플 어제 왜 떨어졌어?"));
+
+        assertThat(res.stockNm()).isEqualTo("애플");
+        verify(stockResolver, never()).resolve("TSLA", null);
+    }
+
+    @Test
+    void 질문에_종목이_없으면_선택한_종목으로_답한다() {
+        classify("DAY_NEWS", "null", "어제");
+        when(stockResolver.resolve("TSLA", null)).thenReturn(new StockResolver.Resolution("TSLA", "테슬라", List.of()));
+        stubDayNews("TSLA", "테슬라");
+
+        assertThat(service.ask(USER, withTeslaSelected("어제 왜 떨어졌어?")).stockNm()).isEqualTo("테슬라");
+    }
+
+    @Test
+    void 모르는_표현은_확인을_받고_맞다고_하면_저장한_뒤_이어서_답한다() {
+        stubIntent("DAY_NEWS", "애플사는", "어제");
+        when(stockResolver.resolve("애플사는", null)).thenReturn(NOT_FOUND);
+        when(stockResolver.resolve("애플사", null)).thenReturn(NOT_FOUND);
+        when(stockResolver.resolve(null, "AAPL")).thenReturn(new StockResolver.Resolution("AAPL", "애플", List.of()));
+        when(aiGatewayClient.chat(QuestionIntentExtractionPrompt.STOCK_GUESS, "애플사는"))
+                .thenReturn(new AiGatewayClient.ChatResponse("{\"stockName\":\"AAPL\"}", 0, 0));
+
+        var asked = service.ask(USER, new MarketQuestionRequest("애플사는 어제 왜 떨어졌어?"));
+
+        assertThat(asked.answer()).contains("애플사", "애플 (AAPL)");
+        assertThat(asked.followUp()).isEqualTo(
+                new MarketQuestionFollowUp("STOCK_CONFIRM", "DAY_NEWS", "애플사", "어제", "AAPL"));
+        verify(stockAliasMapper, never()).upsert(any(), any(), any(), any());
+
+        when(stockResolver.resolve("AAPL", null)).thenReturn(new StockResolver.Resolution("AAPL", "애플", List.of()));
+        stubDayNews("AAPL", "애플");
+        var answered = service.ask(USER, new MarketQuestionRequest("네, 맞아요", asked.followUp()));
+
+        assertThat(answered.stockNm()).isEqualTo("애플");
+        assertThat(answered.followUp()).isNull();
+        verify(stockAliasMapper).upsert(USER, "애플사", "AAPL", "USER");
+    }
+
+    @Test
+    void 아니라고_하면_저장하지_않고_종목을_다시_묻는다() {
+        var res = service.ask(USER, new MarketQuestionRequest("아니요",
+                new MarketQuestionFollowUp("STOCK_CONFIRM", "DAY_NEWS", "애플사", "어제", "AAPL")));
+
+        assertThat(res.followUp()).isEqualTo(new MarketQuestionFollowUp("STOCK", "DAY_NEWS", null, "어제"));
+        verifyNoInteractions(stockAliasMapper, aiGatewayClient);
+    }
+
+    @Test
+    void 저장된_별칭은_조사가_붙어도_확인_없이_연결한다() {
+        stubIntent("DAY_NEWS", "애플사는", "어제");
+        when(stockResolver.resolve("애플사는", null)).thenReturn(NOT_FOUND);
+        when(stockResolver.resolve("애플사", null)).thenReturn(NOT_FOUND);
+        when(stockResolver.resolve(null, "AAPL")).thenReturn(new StockResolver.Resolution("AAPL", "애플", List.of()));
+        when(stockAliasMapper.findStockCd(USER, "애플사")).thenReturn(Optional.of("AAPL"));
+        stubDayNews("AAPL", "애플");
+
+        assertThat(service.ask(USER, new MarketQuestionRequest("애플사는 어제 왜 떨어졌어?")).stockNm()).isEqualTo("애플");
+        verify(aiGatewayClient, never()).chat(eq(QuestionIntentExtractionPrompt.STOCK_GUESS), anyString());
+    }
+
+    @Test
+    void 별칭_테이블이_없어도_종목을_되묻는_기존_동작은_유지한다() {
+        stubIntent("DAY_NEWS", "애플사", "어제");
+        when(stockResolver.resolve("애플사", null)).thenReturn(NOT_FOUND);
+        when(stockAliasMapper.findStockCd(any(), any()))
+                .thenThrow(new org.springframework.dao.InvalidDataAccessResourceUsageException("no table"));
+
+        assertThat(service.ask(USER, new MarketQuestionRequest("애플사 어제 왜 떨어졌어?")).followUp().awaiting())
+                .isEqualTo("STOCK");
     }
 
     private void stubIntent(String questionType, String stockName, String periodHint) {

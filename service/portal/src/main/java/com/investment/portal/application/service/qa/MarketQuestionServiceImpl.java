@@ -68,6 +68,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
     private final AiGatewayClient aiGatewayClient;
     private final StockResolver stockResolver;
+    private final StockAliasService stockAliasService;
     private final PeriodHintResolver periodHintResolver;
     private final QuestionIntentParser intentParser;
     private final StockPriceHistoryMapper stockPriceHistoryMapper;
@@ -115,8 +116,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                         : holdingsNewsService.answer(userId, request.holdingsNewsPortfolioId());
             } else if (request.commandContext() != null && request.followUp() == null) {
                 response = resolveCommand(userId, request);
+            } else if (isStockConfirm(request.followUp())) {
+                response = confirmStock(userId, request);
             } else {
-                response = answer(request);
+                response = answer(userId, request);
             }
             outcome = response.questionType();
             return response;
@@ -124,6 +127,38 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             eventPublisher.publishEvent(ActivityEvent.of(
                     userId, ACTION_TYPE, TARGET_TYPE, outcome, request.text()));
         }
+    }
+
+    private static final Pattern YES = Pattern.compile(
+            "(?i)(?:네|넵|예|응|어|ㅇㅇ|맞아|맞아요|맞습니다|그래|yes|y)+");
+    private static final Pattern NO = Pattern.compile(
+            "(?i)(?:아니|아니요|아니오|아뇨|아냐|아니야|틀려|틀렸어|no|n)(?:요)?");
+
+    private static boolean isStockConfirm(MarketQuestionFollowUp followUp) {
+        return followUp != null && followUp.candidateStockCd() != null
+                && MarketQuestionFollowUp.AWAITING_STOCK_CONFIRM.equals(followUp.awaiting());
+    }
+
+    /** "애플(AAPL) 맞나요?"에 대한 답. 맞다고 한 표현만 별칭으로 남기고 원래 질문을 이어 처리한다. */
+    private MarketQuestionResponse confirmStock(String userId, MarketQuestionRequest request) {
+        MarketQuestionFollowUp asked = request.followUp();
+        String reply = request.text().replaceAll("[\\s.,!?~]", "");
+        if (YES.matcher(reply).matches()) {
+            // 클라이언트가 돌려보낸 값이므로 종목 마스터에서 다시 확인한다
+            StockResolver.Resolution confirmed = stockResolver.resolve(null, asked.candidateStockCd());
+            if (confirmed.isResolved()) {
+                stockAliasService.remember(userId, asked.stockName(), confirmed.stockCd());
+                // "네"는 검색어가 될 수 없으므로 질문 원문 자리는 비운다
+                return execute(userId, new ExtractedQuestionIntent(asked.questionType(), confirmed.stockCd(),
+                        asked.periodHint()), null, false, null, false);
+            }
+        }
+        if (NO.matcher(reply).matches()) {
+            return reAsk(null, QuestionType.fromRaw(asked.questionType()),
+                    "그럼 어떤 종목인지 알려 주세요. 예: 애플, AAPL", MarketQuestionFollowUp.AWAITING_STOCK,
+                    new ExtractedQuestionIntent(asked.questionType(), null, asked.periodHint()));
+        }
+        return answer(userId, request);   // "아니 테슬라"처럼 다른 말을 했으면 새 입력으로 본다
     }
 
     private MarketQuestionResponse resolveCommand(String userId, MarketQuestionRequest request) {
@@ -181,7 +216,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                     "어떤 종목인지 알려 주세요. 예: 애플, GOOG", MarketQuestionFollowUp.AWAITING_STOCK,
                     new ExtractedQuestionIntent(intent.questionType(), null, intent.periodHint()));
         }
-        return execute(new ExtractedQuestionIntent(intent.questionType(), stock, intent.periodHint()),
+        return execute(userId, new ExtractedQuestionIntent(intent.questionType(), stock, intent.periodHint()),
                 question, true, command, request.wantsDetails());
     }
 
@@ -207,7 +242,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         }
     }
 
-    private MarketQuestionResponse answer(MarketQuestionRequest request) {
+    private MarketQuestionResponse answer(String userId, MarketQuestionRequest request) {
         var briefing = BRIEFING.matcher(request.text().replaceAll("\\s+", ""));
         if (briefing.find()) {
             boolean yesterday = "어제".equals(briefing.group(1)) || "어제".equals(briefing.group(2));
@@ -219,7 +254,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         }
         var related = Pattern.compile("^([A-Za-z0-9.-]{1,20}) 최근 ([1-9][0-9]{0,2})일 뉴스와 주요 이슈 알려줘$").matcher(question);
         if (request.followUp() == null && related.matches()) {
-            return execute(new ExtractedQuestionIntent("STOCK_NEWS", related.group(1),
+            return execute(userId, new ExtractedQuestionIntent("STOCK_NEWS", related.group(1),
                     "최근 " + related.group(2) + "일"), question, false, null, request.wantsDetails());
         }
         var simple = GOOGLE_STATUS.matcher(question);
@@ -231,10 +266,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
                         simple.group(1) != null ? simple.group(1) : simple.group(3))
                 : mergeFollowUp(intentParser.parse(askLlm(QuestionIntentExtractionPrompt.SYSTEM,
                         QuestionIntentExtractionPrompt.USER_PREFIX + question)), request.followUp());
-        return execute(extracted, question, daily, null, request.wantsDetails());
+        return execute(userId, extracted, question, daily, null, request.wantsDetails());
     }
 
-    private MarketQuestionResponse execute(ExtractedQuestionIntent extracted, String question,
+    private MarketQuestionResponse execute(String userId, ExtractedQuestionIntent extracted, String question,
                                            boolean daily, Command command, boolean detailed) {
         QuestionType type = QuestionType.fromRaw(extracted.questionType());
 
@@ -242,9 +277,13 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             return softAnswer(null, QuestionType.UNKNOWN, UNKNOWN_MESSAGE);
         }
 
-        StockResolver.Resolution resolution = stockResolver.resolve(
-                extracted.stockName() == null ? null : normalizeGoogle(extracted.stockName()), null);
+        StockResolver.Resolution resolution = stockAliasService.resolve(userId,
+                extracted.stockName() == null ? null : normalizeGoogle(extracted.stockName()));
         if (!resolution.isResolved()) {
+            Optional<StockRef> guess = guessStock(extracted.stockName(), resolution.candidates());
+            if (guess.isPresent()) {
+                return askStockConfirm(type, extracted, guess.get());
+            }
             return reAsk(null, type, unresolvedStockMessage(extracted.stockName(), resolution.candidates()),
                     MarketQuestionFollowUp.AWAITING_STOCK, extracted);
         }
@@ -476,6 +515,36 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             log.error("[MarketQuestion] AI 모듈 호출 실패", e);
             throw new MarketQuestionUnavailableException(e);
         }
+    }
+
+    /** 확정하지 못한 표현이 가리킬 만한 종목 하나. 없으면 비운다 — 여기서 고른 값은 사용자 확인 전에는 쓰지 않는다. */
+    private Optional<StockRef> guessStock(String stockName, List<StockRef> candidates) {
+        if (stockName == null || stockName.isBlank() || candidates.size() > 1) {
+            return Optional.empty();
+        }
+        if (candidates.size() == 1) {
+            return Optional.of(candidates.get(0));
+        }
+        try {
+            String ticker = intentParser.parse(askLlm(QuestionIntentExtractionPrompt.STOCK_GUESS, stockName)).stockName();
+            if (ticker == null) {
+                return Optional.empty();
+            }
+            StockResolver.Resolution found = stockResolver.resolve(null, ticker);
+            return found.isResolved()
+                    ? Optional.of(new StockRef(found.stockCd(), found.stockNm())) : Optional.empty();
+        } catch (MarketQuestionUnavailableException e) {
+            return Optional.empty();   // 짐작에 실패하면 기존처럼 종목을 되묻는다
+        }
+    }
+
+    private MarketQuestionResponse askStockConfirm(QuestionType type, ExtractedQuestionIntent extracted, StockRef stock) {
+        String name = StockAliasService.stripParticle(extracted.stockName());
+        return new MarketQuestionResponse(type.name(), null,
+                "'%s' 종목은 %s (%s)을 말씀하시나요? 맞으면 ‘네’라고 답해 주세요. 다음부터는 바로 찾을게요."
+                        .formatted(name, stock.stockNm(), stock.stockCd()), List.of(),
+                new MarketQuestionFollowUp(MarketQuestionFollowUp.AWAITING_STOCK_CONFIRM, type.name(),
+                        name, extracted.periodHint(), stock.stockCd()));
     }
 
     private String unresolvedStockMessage(String stockName, List<StockRef> candidates) {
