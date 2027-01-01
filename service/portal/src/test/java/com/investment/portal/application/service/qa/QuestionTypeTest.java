@@ -12,6 +12,7 @@ class QuestionTypeTest {
         assertThat(QuestionType.fromRaw("DIVIDEND_SUMMARY")).isEqualTo(QuestionType.DIVIDEND_SUMMARY);
         assertThat(QuestionType.fromRaw("DAY_NEWS")).isEqualTo(QuestionType.DAY_NEWS);
         assertThat(QuestionType.fromRaw("STOCK_NEWS")).isEqualTo(QuestionType.STOCK_NEWS);
+        assertThat(QuestionType.fromRaw("MARKET_CALENDAR")).isEqualTo(QuestionType.MARKET_CALENDAR);
     }
 
     @Test

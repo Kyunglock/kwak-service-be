@@ -9,6 +9,7 @@ import com.investment.portal.application.dto.qa.MarketQuestionFollowUp;
 import com.investment.portal.application.dto.qa.MarketQuestionResponse;
 import com.investment.portal.application.dto.qa.SecFilingRow;
 import com.investment.portal.application.dto.stock.StockPriceMoveRow;
+import com.investment.portal.application.service.calendar.MarketCalendarService;
 import com.investment.portal.application.service.trade.StockResolver;
 import com.investment.portal.domain.entity.history.stockPrice.StockPriceHistory;
 import com.investment.portal.domain.repository.stock.StockPriceHistoryMapper;
@@ -55,6 +56,7 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     static final String UNKNOWN_MESSAGE = """
             주식과 투자 관련 질문에 답할 수 있어요. 이렇게 물어봐 주세요.
             · 오늘 미장 어땠어?
+            · 오늘 한국장 열려? 다음 FOMC 언제야?
             · 엔비디아 요즘 무슨 일 있어?
             · 애플 어제 무슨 일 있었어?
             · 올해 애플이 가장 많이 하락한 날 무슨 일이 있었어?
@@ -78,6 +80,8 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     private final HoldingsNewsService holdingsNewsService;
     private final CollectorGatewayClient collector;
     private final org.springframework.jdbc.core.JdbcTemplate db;
+    private final MarketCalendarAnswerer calendarAnswerer;
+    private final MarketCalendarService calendar;
 
     // 시황 질문에서만 구글의 기본 주식을 C주로 정한다. 매매 기록의 종목 해석에는 적용하지 않는다.
     private static final Pattern GOOGLE = Pattern.compile(
@@ -128,6 +132,9 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
     private MarketQuestionResponse resolveCommand(String userId, MarketQuestionRequest request) {
         String question = normalizeGoogle(request.text().strip());
+        if (MarketCalendarAnswerer.matches(question)) {
+            return new Command(collector, userId, question).remember(calendarAnswerer.answer(question, null));
+        }
         String hints = "";
         try {
             hints = collector.commandHints(userId, question).entrySet().stream().limit(3)
@@ -169,6 +176,9 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         if (QuestionType.fromRaw(intent.questionType()) == QuestionType.UNKNOWN) {
             return softAnswer(null, QuestionType.UNKNOWN, UNKNOWN_MESSAGE);
         }
+        if (QuestionType.fromRaw(intent.questionType()) == QuestionType.MARKET_CALENDAR) {
+            return command.remember(calendarAnswerer.answer(question, intent.periodHint()));
+        }
         // 모델이 원문에 없는 종목을 추측했을 때 다른 회사의 정보를 답하거나 학습하지 않는다.
         String stock = intent.stockName();
         if (stock == null) {
@@ -208,6 +218,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
     }
 
     private MarketQuestionResponse answer(MarketQuestionRequest request) {
+        // 일정 질문은 브리핑보다 먼저 본다 — "오늘 미장 열려?"는 시황이 아니라 개장 여부다
+        if (request.followUp() == null && MarketCalendarAnswerer.matches(request.text())) {
+            return calendarAnswerer.answer(request.text().strip(), null);
+        }
         var briefing = BRIEFING.matcher(request.text().replaceAll("\\s+", ""));
         if (briefing.find()) {
             boolean yesterday = "어제".equals(briefing.group(1)) || "어제".equals(briefing.group(2));
@@ -240,6 +254,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
 
         if (type == QuestionType.UNKNOWN) {
             return softAnswer(null, QuestionType.UNKNOWN, UNKNOWN_MESSAGE);
+        }
+        if (type == QuestionType.MARKET_CALENDAR) {
+            var result = calendarAnswerer.answer(question, extracted.periodHint());
+            return command == null ? result : command.remember(result);
         }
 
         StockResolver.Resolution resolution = stockResolver.resolve(
@@ -366,15 +384,18 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         List<MarketNewsRow> news = linked.isEmpty() ? marketNewsLookupService.findNewsForDate(stockCd, stockNm, date) : linked;
         List<SecFilingRow> filings = marketNewsLookupService.findFilingsForDate(stockCd, date);
 
+        Optional<MarketCalendarService.Session> session = sessionOf(stockCd, date);
         if (move.isEmpty() && news.isEmpty() && filings.isEmpty()) {
+            String closed = session.filter(s -> !s.trading()).map(s -> " 이날은 " + closedReason(s) + ".")
+                    .orElse(" 아직 모인 기사가 없을 수 있어요.");
             return softAnswer(stockNm, QuestionType.DAY_NEWS,
-                    "%s의 %s 소식을 찾지 못했어요. 휴장일이었거나 아직 모인 기사가 없을 수 있어요."
-                            .formatted(stockNm, date.format(DATE_FMT)));
+                    "%s의 %s 소식을 찾지 못했어요.%s".formatted(stockNm, date.format(DATE_FMT), closed));
         }
 
         String facts = move
                 .map(m -> moveFacts(stockNm, m, direction(m.getChangePct())))
-                .orElseGet(() -> noTradeFacts(stockNm, date));
+                .orElseGet(() -> noTradeFacts(stockNm, date, session))
+                + shortSessionFact(session);
         String userMessage = "FACTS:\n" + facts
                 + section("NEWS", newsFacts(news))
                 + section("FILINGS", filingFacts(filings));
@@ -558,12 +579,47 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         return sign > 0 ? "상승" : sign < 0 ? "하락" : "보합";
     }
 
-    private String noTradeFacts(String stockNm, LocalDate date) {
+    /** 휴장일이면 그 사실을, 아니면 거래 기록이 없다는 것만 적는다 — 휴장일이라고 추측하지 않는다. */
+    private String noTradeFacts(String stockNm, LocalDate date, Optional<MarketCalendarService.Session> session) {
+        String price = session.filter(s -> !s.trading())
+                .map(s -> "이날은 " + closedReason(s) + " (거래 없음)")
+                .orElse("이날 거래 기록이 없습니다 (아직 집계 전일 수 있음)");
         return """
                 - 종목: %s
                 - 날짜: %s
-                - 시세: 이날 거래 기록이 없습니다 (휴장일이거나 아직 집계 전)
-                """.formatted(stockNm, date.format(DATE_FMT));
+                - 시세: %s
+                """.formatted(stockNm, date.format(DATE_FMT), price);
+    }
+
+    /** 단축 거래일이면 바뀐 거래 시간을 사실에 더한다. */
+    private static String shortSessionFact(Optional<MarketCalendarService.Session> session) {
+        return session.filter(s -> s.status() == MarketCalendarService.Status.EARLY_CLOSE
+                        || s.status() == MarketCalendarService.Status.LATE_OPEN)
+                .map(s -> "- 거래 시간: %s %s (%s~%s, 한국 시간)\n".formatted(
+                        MarketCalendarService.holidayLabel(s.holiday()),
+                        s.status() == MarketCalendarService.Status.EARLY_CLOSE ? "조기 폐장" : "지연 개장",
+                        s.openKst().format(SOURCE_TIME_FMT), s.closeKst().format(SOURCE_TIME_FMT)))
+                .orElse("");
+    }
+
+    /** "설날 연휴로 한국 증시가 휴장했습니다" / "주말이라 미국 증시가 열리지 않았습니다" */
+    private static String closedReason(MarketCalendarService.Session s) {
+        String market = MarketCalendarService.KR.equals(s.market()) ? "한국" : "미국";
+        if (s.status() == MarketCalendarService.Status.WEEKEND) {
+            return "주말이라 " + market + " 증시가 열리지 않았어요";
+        }
+        String reason = MarketCalendarService.holidayLabel(s.holiday());
+        return reason + MarketCalendarAnswerer.roJosa(reason) + " " + market + " 증시가 휴장했어요";
+    }
+
+    /** 일정 테이블을 못 읽어도 소식 답변은 계속한다. */
+    private Optional<MarketCalendarService.Session> sessionOf(String stockCd, LocalDate date) {
+        try {
+            return Optional.of(calendar.session(MarketCalendarService.marketOf(stockCd), date));
+        } catch (org.springframework.dao.DataAccessException e) {
+            log.warn("휴장일 조회 실패, 휴장 판정 없이 답변 ({})", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private String returnFacts(String stockNm, StockPriceHistory start, StockPriceHistory end) {
