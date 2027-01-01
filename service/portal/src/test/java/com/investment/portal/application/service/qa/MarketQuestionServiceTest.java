@@ -61,17 +61,21 @@ class MarketQuestionServiceTest {
     @Mock DividendHistoryMapper dividendHistoryMapper;
     @Mock MarketNewsLookupService marketNewsLookupService;
     @Mock ApplicationEventPublisher eventPublisher;
+    @Mock com.investment.portal.domain.repository.calendar.MarketCalendarMapper calendarMapper;
 
     private MarketQuestionServiceImpl service;
+    private com.investment.portal.application.service.calendar.MarketCalendarService calendar;
 
     @BeforeEach
     void setUp() {
+        calendar = new com.investment.portal.application.service.calendar.MarketCalendarService(calendarMapper);
         // 의도추출 파서 / 기간해석은 실제 구현을 쓴다 — TradeCaptureServiceTest 와 같은 이유로,
         // LLM 응답 -> 질의 파라미터 변환까지가 이 기능의 본체라서 mock 으로 끊으면 안 된다.
         service = new MarketQuestionServiceImpl(
                 aiGatewayClient, stockResolver, new PeriodHintResolver(),
                 new QuestionIntentParser(new ObjectMapper()),
-                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService, collector, db);
+                stockPriceHistoryMapper, dividendHistoryMapper, marketNewsLookupService, eventPublisher, newsService, holdingsNewsService, collector, db,
+                new MarketCalendarAnswerer(calendar), calendar);
     }
 
     @Test
@@ -592,7 +596,7 @@ class MarketQuestionServiceTest {
 
         ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
         verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
-        assertThat(userMessage.getValue()).contains("이날 거래 기록이 없습니다").doesNotContain("FILINGS:");
+        assertThat(userMessage.getValue()).containsAnyOf("이날 거래 기록이 없습니다", "주말이라").doesNotContain("FILINGS:");
     }
 
     @Test
@@ -911,5 +915,94 @@ class MarketQuestionServiceTest {
         assertThat(response.answer()).contains("상세한 뉴스");
         verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM),
                 org.mockito.ArgumentMatchers.argThat(s -> s.contains("기사에 담긴 배경") && s.contains("6~10문장")));
+    }
+
+    // ── MARKET_CALENDAR ──────────────────────────────────────────────────────────
+
+    @Test
+    void 개장_여부_질문은_분류_AI없이_일정으로_답한다() {
+        var res = service.ask(USER, new MarketQuestionRequest("오늘 한국장 열려?"));
+        assertThat(res.questionType()).isEqualTo("MARKET_CALENDAR");
+        assertThat(res.answer()).contains("한국장");
+        verifyNoInteractions(aiGatewayClient, stockResolver);
+    }
+
+    @Test
+    void 분류_AI가_MARKET_CALENDAR로_고르면_종목없이_일정으로_답한다() {
+        stubIntent("MARKET_CALENDAR", null, "다음 주");
+        var res = service.ask(USER, new MarketQuestionRequest("다음주 시장 쉬는 날 있나"));
+        assertThat(res.questionType()).isEqualTo("MARKET_CALENDAR");
+        assertThat(res.followUp()).isNull();
+        verifyNoInteractions(stockResolver);
+    }
+
+    @Test
+    void 모호한_명령에서도_일정_질문은_기억하고_답한다() {
+        var res = service.ask(USER, ambiguous("다음 FOMC 언제야?"));
+        assertThat(res.questionType()).isEqualTo("MARKET_CALENDAR");
+        verify(collector).rememberCommand(USER, "다음 FOMC 언제야?", "MARKET_CALENDAR");
+        verifyNoInteractions(aiGatewayClient);
+    }
+
+    @Test
+    void DAY_NEWS에서_휴장일이면_추측하지_않고_휴장_이유를_답한다() {
+        var newYear = new com.investment.portal.domain.entity.calendar.MarketHoliday("US", LocalDate.of(2027, 1, 1),
+                "New Year's Day", "CLOSED", null, null, null, null, null);
+        when(calendarMapper.findHolidays(any(), any(), any())).thenReturn(List.of(newYear));
+        stubIntent("DAY_NEWS", "애플", "2027-01-01");
+        stubApple();
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(marketNewsLookupService.findNewsForDate(any(), any(), any())).thenReturn(List.of());
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        var res = service.ask(USER, new MarketQuestionRequest("애플 2027-01-01에 어땠는지 알려줘"));
+
+        assertThat(res.answer()).contains("신정으로 미국 증시가 휴장했어요").doesNotContain("휴장일이었거나");
+    }
+
+    @Test
+    void DAY_NEWS_사실에_휴장_이유를_넣는다() {
+        var seollal = new com.investment.portal.domain.entity.calendar.MarketHoliday("KR", LocalDate.of(2027, 1, 1),
+                "신정", "CLOSED", null, null, null, null, null);
+        when(calendarMapper.findHolidays(any(), any(), any())).thenReturn(List.of(seollal));
+        stubIntent("DAY_NEWS", "삼성전자", "2027-01-01");
+        stubAnswer("휴장이었어요.");
+        when(stockResolver.resolve(eq("삼성전자"), any()))
+                .thenReturn(new StockResolver.Resolution("005930.KS", "삼성전자", List.of()));
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(marketNewsLookupService.findNewsForDate(any(), any(), any()))
+                .thenReturn(List.of(MarketNewsRow.builder().title("삼성 소식").build()));
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        service.ask(USER, new MarketQuestionRequest("삼성전자 2027-01-01에 어땠는지 알려줘"));
+
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        assertThat(userMessage.getValue()).contains("이날은 신정으로 한국 증시가 휴장했어요 (거래 없음)");
+    }
+
+    @Test
+    void DAY_NEWS_단축_거래일이면_거래_시간을_사실에_넣는다() {
+        LocalDate day = LocalDate.of(2027, 1, 1);
+        var late = new com.investment.portal.domain.entity.calendar.MarketHoliday("KR", day,
+                "새해 첫 거래일", "LATE_OPEN", null, null, null,
+                day.atTime(10, 0), day.atTime(15, 30));
+        when(calendarMapper.findHolidays(any(), any(), any())).thenReturn(List.of(late));
+        stubIntent("DAY_NEWS", "삼성전자", "2027-01-01");
+        stubAnswer("올랐어요.");
+        when(stockResolver.resolve(eq("삼성전자"), any()))
+                .thenReturn(new StockResolver.Resolution("005930.KS", "삼성전자", List.of()));
+        when(stockPriceHistoryMapper.findMaxChangeDay(any(), any(), any(), any()))
+                .thenReturn(Optional.of(StockPriceMoveRow.builder().priceDt(day)
+                        .prevClose(new BigDecimal("100")).closePrice(new BigDecimal("101"))
+                        .changePct(new BigDecimal("1.0")).build()));
+        when(marketNewsLookupService.findNewsForDate(any(), any(), any())).thenReturn(List.of());
+        when(marketNewsLookupService.findFilingsForDate(any(), any())).thenReturn(List.of());
+
+        service.ask(USER, new MarketQuestionRequest("삼성전자 2027-01-01에 어땠는지 알려줘"));
+
+        ArgumentCaptor<String> userMessage = ArgumentCaptor.forClass(String.class);
+        verify(aiGatewayClient).chat(eq(MarketAnswerPrompt.SYSTEM), userMessage.capture());
+        assertThat(userMessage.getValue()).contains("- 거래 시간: 새해 첫 거래일 지연 개장 (2027-01-01 10:00~2027-01-01 15:30, 한국 시간)");
     }
 }

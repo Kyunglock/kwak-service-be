@@ -72,7 +72,10 @@ class MapperXmlBindingTest {
                         "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.findByDateAndKeyword",
                         "com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper.findByDateAndTicker",
                         "com.investment.portal.domain.repository.filing.SecFilingMapper.findByTickerAndDate",
-                        "com.investment.portal.domain.repository.stock.StockResolveMapper.findKoreanNameByTicker");
+                        "com.investment.portal.domain.repository.stock.StockResolveMapper.findKoreanNameByTicker",
+                        "com.investment.portal.domain.repository.calendar.MarketCalendarMapper.findHolidays",
+                        "com.investment.portal.domain.repository.calendar.MarketCalendarMapper.findEvents",
+                        "com.investment.portal.domain.repository.calendar.MarketCalendarMapper.findHoldingMarkets");
     }
 
     /**
