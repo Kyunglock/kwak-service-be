@@ -67,7 +67,8 @@ class MarketCalendarAnswererTest {
         String answer = ask("2027-01-01T01:30", "오늘 미국장 열려?");
         assertThat(answer).contains("어젯밤 시작한 미국장(12월 31일(목) 세션)이 진행 중이고 06:00에 마감해요.")
                 .contains("신정으로 미국장이 휴장이에요.")
-                .contains("1월 4일(월) 23:30에 개장해요.");
+                .contains("1월 4일(월) 23:30에 개장해요.")
+                .as("'미국장'에 든 '국장'을 한국장으로 읽지 않는다").doesNotContain("한국장");
     }
 
     @Test
