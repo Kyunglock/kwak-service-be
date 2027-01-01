@@ -49,7 +49,7 @@ public class MarketCalendarAnswerer {
     // ── 질문 판별 (공백을 지운 문장에 건다) ──────────────────────────────────────
 
     private static final Pattern KR_MARKET = Pattern.compile(
-            "한국장|국장|한국증시|국내증시|국내장|한국시장|한국주식시장|코스피|코스닥|(?i:krx)|한국거래소|유가증권시장");
+            "한국장|(?<!미)국장|한국증시|국내증시|국내장|한국시장|한국주식시장|코스피|코스닥|(?i:krx)|한국거래소|유가증권시장");
     private static final Pattern US_MARKET = Pattern.compile(
             "미국장|미장|미국증시|미국시장|미국주식시장|뉴욕증시|뉴욕장|나스닥|(?i:nyse)|뉴욕거래소|월가");
     private static final Pattern KR_SCOPE = Pattern.compile(KR_MARKET.pattern() + "|한국|국내|한은");
