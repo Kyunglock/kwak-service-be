@@ -119,7 +119,7 @@ public class ConversationController {
     @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/reviews")
     public ResponseEntity<?> reviews(@RequestParam(defaultValue="0") long before) throws IOException {
-        // 다음 질문은 같은 계정과 대화에서만 찾는다. 정답 여부는 관리자가 검토한다.
+        // 매매 확인 내역은 관리자 검토 대상과 후속 질문 양쪽에서 제외한다.
         return ResponseUtil.success(withSchema(() -> db.query("""
                 SELECT t.turn_id, JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.question')),
                        LEFT(JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.answer')),500),
@@ -132,7 +132,9 @@ public class ConversationController {
                 FROM tbl_assistant_turn t LEFT JOIN tbl_assistant_turn r ON r.turn_id=(
                     SELECT MIN(n.turn_id) FROM tbl_assistant_turn n
                     WHERE n.owner_id=t.owner_id AND n.conversation_id=t.conversation_id AND n.turn_id>t.turn_id)
-                WHERE (?=0 OR t.turn_id<?) AND (
+                    AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.intent')), '') <> 'TRADE_SAVED'
+                WHERE COALESCE(JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.intent')), '') <> 'TRADE_SAVED'
+                  AND (?=0 OR t.turn_id<?) AND (
                     JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.failed')) IN ('true','1')
                     OR JSON_UNQUOTE(JSON_EXTRACT(t.payload,'$.vote')) IN ('UP','DOWN')
                     OR JSON_EXTRACT(t.payload,'$.decision') IS NOT NULL)
