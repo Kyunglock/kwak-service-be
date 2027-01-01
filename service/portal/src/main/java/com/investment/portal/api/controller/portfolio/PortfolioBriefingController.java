@@ -1,9 +1,6 @@
 package com.investment.portal.api.controller.portfolio;
 
 import com.investment.analyzer.market_analyzer.domain.repository.news.NewsMapper;
-import com.investment.portal.application.service.trade.StockResolver;
-import com.investment.portal.application.dto.qa.HoldingCatalystRow;
-import java.util.List;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import kwak.common.util.ResponseUtil;
@@ -17,17 +14,6 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/portfolios")
 public class PortfolioBriefingController {
     private final NewsMapper newsMapper;
-    private final StockResolver resolver;
-
-    public record StockAnalysis(StockResolver.Resolution stock, List<Catalyst> items) {}
-
-    @GetMapping("/stock-catalysts")
-    public ResponseEntity<?> stockCatalysts(@AuthenticationPrincipal String userId, @RequestParam String query) {
-        if (userId == null || query.isBlank() || query.length() > 80) return ResponseEntity.badRequest().build();
-        var stock = resolver.resolve(query.trim(), null);
-        var items = stock.isResolved() ? toCatalysts(newsMapper.findStockCatalysts(stock.stockCd())) : List.<Catalyst>of();
-        return ResponseUtil.success(new StockAnalysis(stock, items));
-    }
 
     public record Article(String ticker, String title, String source, String url, String date) {}
 
@@ -50,15 +36,12 @@ public class PortfolioBriefingController {
     @GetMapping("/{portfolioId}/briefing-catalysts")
     public ResponseEntity<?> catalysts(@AuthenticationPrincipal String userId, @PathVariable Long portfolioId) {
         if (userId == null) return ResponseEntity.badRequest().build();
-        return ResponseUtil.success(toCatalysts(newsMapper.findHoldingCatalysts(userId, portfolioId)));
-    }
-
-    private List<Catalyst> toCatalysts(List<HoldingCatalystRow> items) {
-        return items.stream()
+        var rows = newsMapper.findHoldingCatalysts(userId, portfolioId).stream()
                 .filter(row -> row.title() != null && !row.title().isBlank())
                 .map(row -> new Catalyst(row.ticker(), row.name(), row.catalystType(), row.title(), row.detail(),
                         row.impact() == null ? 2 : row.impact(), row.baseDt() == null ? null : row.baseDt().toString()))
                 .toList();
+        return ResponseUtil.success(rows);
     }
 
     private static boolean valid(String userId, LocalDate start, LocalDate end) {

@@ -19,8 +19,6 @@ public interface NewsMapper {
 
     List<MarketNewsRow> findArticleBodies(@Param("ids") List<Long> ids);
 
-    List<HoldingCatalystRow> findStockCatalysts(@Param("ticker") String ticker);
-
     List<HoldingNewsRow> findHoldingNews(@Param("userId") String userId,
                                          @Param("portfolioId") Long portfolioId,
                                          @Param("start") LocalDateTime start,
