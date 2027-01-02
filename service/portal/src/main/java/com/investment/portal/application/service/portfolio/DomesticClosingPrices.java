@@ -24,7 +24,7 @@ class DomesticClosingPrices {
             .maximumSize(5000).expireAfterWrite(Duration.ofMinutes(5)).buildAsync();
     private final Semaphore slots = new Semaphore(8);
 
-    record Close(LocalDate date, BigDecimal price) {}
+    record Close(LocalDate date, BigDecimal price, LocalDate priorDate, BigDecimal priorClose) {}
 
     List<PortfolioPositionDto> complete(List<PortfolioPositionDto> rows) {
         var now = LocalDateTime.now(SEOUL);
@@ -50,9 +50,11 @@ class DomesticClosingPrices {
             var future = requests.get(row.getStockCd());
             if (future == null) return row;
             var close = future.exceptionally(e -> Optional.empty()).getNow(Optional.empty());
-            if (valid(row, cutoff) && (close.isEmpty() || !close.get().date().isAfter(row.getPriceDt()))) return row;
+            if (valid(row, cutoff) && (close.isEmpty() || close.get().date().isBefore(row.getPriceDt()))) return row;
             return row.toBuilder().priceDt(close.map(Close::date).orElse(null))
-                    .closePrice(close.map(Close::price).orElse(null)).build();
+                    .closePrice(close.map(Close::price).orElse(null))
+                    .priorDate(close.map(Close::priorDate).orElse(null))
+                    .priorClose(close.map(Close::priorClose).orElse(null)).build();
         }).toList();
     }
 
@@ -82,17 +84,21 @@ class DomesticClosingPrices {
     }
 
     static Optional<Close> parse(String body, LocalDate cutoff) throws java.io.IOException {
-        Close latest = null;
+        var sessions = new TreeMap<LocalDate, BigDecimal>();
         for (var row : JSON.readTree(body)) {
             try {
                 var date = LocalDate.parse(row.path("localTradedAt").asText());
                 var price = new BigDecimal(row.path("closePrice").asText().replace(",", ""));
-                if (!date.isAfter(cutoff) && price.signum() > 0 && (latest == null || date.isAfter(latest.date())))
-                    latest = new Close(date, price);
+                if (!date.isAfter(cutoff) && price.signum() > 0)
+                    sessions.put(date, price);
             } catch (DateTimeException | NumberFormatException ignored) {
                 // Skip incomplete sessions.
             }
         }
-        return Optional.ofNullable(latest);
+        if (sessions.isEmpty()) return Optional.empty();
+        var latest = sessions.pollLastEntry();
+        var prior = sessions.lastEntry();
+        return Optional.of(new Close(latest.getKey(), latest.getValue(),
+                prior == null ? null : prior.getKey(), prior == null ? null : prior.getValue()));
     }
 }

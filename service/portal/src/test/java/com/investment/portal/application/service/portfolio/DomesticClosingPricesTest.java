@@ -12,16 +12,19 @@ class DomesticClosingPricesTest {
         var result = DomesticClosingPrices.parse("""
                 [{"localTradedAt":"2027-01-04","closePrice":"180,000"},
                  {"localTradedAt":"2026-12-31","closePrice":"0"},
+                 {"localTradedAt":"2026-12-29","closePrice":"180,400"},
                  {"localTradedAt":"2026-12-30","closePrice":"176,500"}]
                 """, LocalDate.parse("2027-01-03")).orElseThrow();
         assertThat(result.date()).isEqualTo(LocalDate.parse("2026-12-30"));
+        assertThat(result.priorDate()).isEqualTo(LocalDate.parse("2026-12-29"));
+        assertThat(result.priorClose()).isEqualByComparingTo("180400");
         assertThat(result.price()).isEqualByComparingTo("176500");
     }
 
     @Test void fillsBothKoreanCodeFormatsAndLeavesUsUntouched() {
         var prices = new DomesticClosingPrices() {
             @Override Optional<Close> fetch(String code, LocalDate cutoff) {
-                return code.equals("005930") ? Optional.of(new Close(cutoff, BigDecimal.TEN)) : Optional.empty();
+                return code.equals("005930") ? Optional.of(new Close(cutoff, BigDecimal.TEN, null, null)) : Optional.empty();
             }
         };
         var row = PortfolioPositionDto.builder().stockCd("005930").build();

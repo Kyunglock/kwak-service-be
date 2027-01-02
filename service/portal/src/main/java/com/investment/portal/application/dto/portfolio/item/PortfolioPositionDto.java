@@ -60,4 +60,10 @@ public class PortfolioPositionDto {
 
     @Schema(description = "종가 기준일", example = "2026-07-07")
     private LocalDate priceDt;
+
+    @Schema(description = "직전 거래일 종가")
+    private BigDecimal priorClose;
+
+    @Schema(description = "직전 거래일")
+    private LocalDate priorDate;
 }
