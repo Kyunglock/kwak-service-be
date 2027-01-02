@@ -12,6 +12,9 @@ import java.util.Map;
 @Mapper
 public interface PortfolioItemMapper {
 
+    @org.apache.ibatis.annotations.Select("SELECT portfolio_id FROM tbl_portfolio WHERE portfolio_id = #{portfolioId} FOR UPDATE")
+    Long lockPortfolio(@Param("portfolioId") Long portfolioId);
+
     PortfolioItem findByItemId(@Param("itemId") Long itemId);
 
     List<PortfolioItem> findByPortfolioId(@Param("portfolioId") Long portfolioId);

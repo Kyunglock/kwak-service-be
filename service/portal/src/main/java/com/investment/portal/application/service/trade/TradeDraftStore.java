@@ -1,6 +1,5 @@
 package com.investment.portal.application.service.trade;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -8,7 +7,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -32,12 +30,18 @@ public class TradeDraftStore {
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
 
-    public record Draft(String userId, Long portfolioId) {}
+    public record Draft(String userId, Long portfolioId, PositionSyncService.Sync sync) {
+        public Draft(String userId, Long portfolioId) { this(userId, portfolioId, null); }
+    }
 
     public void save(String draftId, String userId, Long portfolioId) {
+        saveSync(draftId, userId, portfolioId, null);
+    }
+
+    public void saveSync(String draftId, String userId, Long portfolioId, PositionSyncService.Sync sync) {
         try {
             String json = objectMapper.writeValueAsString(
-                    Map.of("userId", userId, "portfolioId", portfolioId));
+                    new Draft(userId, portfolioId, sync));
             redis.opsForValue().set(KEY_PREFIX + draftId, json, TTL);
         } catch (Exception e) {
             throw new IllegalStateException("초안 저장에 실패했습니다", e);
@@ -53,15 +57,8 @@ public class TradeDraftStore {
             return Optional.empty();
         }
         try {
-            Map<String, Object> map = objectMapper.readValue(json, new TypeReference<>() {});
-            Object userId = map.get("userId");
-            Object portfolioId = map.get("portfolioId");
-            if (userId == null || portfolioId == null) {
-                return Optional.empty();
-            }
-            return Optional.of(new Draft(
-                    String.valueOf(userId),
-                    ((Number) portfolioId).longValue()));
+            Draft draft = objectMapper.readValue(json, Draft.class);
+            return draft.userId() == null || draft.portfolioId() == null ? Optional.empty() : Optional.of(draft);
         } catch (Exception e) {
             log.warn("[TradeCapture] 초안 역직렬화 실패 - draftId: {}", draftId, e);
             return Optional.empty();

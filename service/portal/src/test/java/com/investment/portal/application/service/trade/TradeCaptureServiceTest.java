@@ -41,6 +41,7 @@ class TradeCaptureServiceTest {
     private static final LocalDate TODAY = LocalDate.now(ZoneId.of("Asia/Seoul"));
 
     @Mock PortfolioMapper portfolioMapper;
+    @Mock com.investment.portal.domain.repository.portfolio.PortfolioItemMapper holdings;
     @Mock TradeExtractionGateway extractionGateway;
     @Mock RuleBasedTradeExtractor ruleExtractor;
     @Mock StockResolver stockResolver;
@@ -57,7 +58,8 @@ class TradeCaptureServiceTest {
         service = new TradeCaptureServiceImpl(
                 portfolioMapper, extractionGateway,
                 new TradeExtractionParser(new ObjectMapper()), ruleExtractor,
-                stockResolver, draftStore, transactionHistoryService, eventPublisher);
+                stockResolver, draftStore, transactionHistoryService, eventPublisher,
+                new PositionSyncService(holdings, stockResolver, draftStore, transactionHistoryService));
 
         // 규칙 추출기는 기본적으로 "모르겠다" — 기존 테스트는 전부 LLM 경로를 검증한다
         when(ruleExtractor.extract(anyString(), any())).thenReturn(Optional.empty());
@@ -65,6 +67,50 @@ class TradeCaptureServiceTest {
         Portfolio mine = Portfolio.builder()
                 .portfolioId(PORTFOLIO_ID).userId(USER).portfolioNm("내 포트폴리오").build();
         when(portfolioMapper.findByPortfolioId(PORTFOLIO_ID)).thenReturn(mine);
+    }
+
+    @Test
+    void syncPosition() {
+        resolves("GOOGL", "Alphabet A");
+        when(holdings.findByPortfolioIdAndStockCd(PORTFOLIO_ID, "GOOGL")).thenReturn(
+                com.investment.portal.domain.entity.portfolio.PortfolioItem.builder()
+                        .holdQty(new BigDecimal("72")).buyPrice(new BigDecimal("250")).currency("USD").build());
+        var result = service.captureText(USER, textRequest("현재 내 계좌에 구글 알파벳A 주식152주 가지고 있고 현재 매입평균가는 274달러야 12월 31일에 매수했어"));
+        verify(stockResolver).resolve("구글알파벳A", "GOOGL");
+        var row = result.items().getFirst();
+        assertThat(row.qty()).isEqualByComparingTo("80");
+        assertThat(row.price()).isEqualByComparingTo("295.60");
+        assertThat(row.transDt()).isEqualTo(TODAY.withMonth(12).withDayOfMonth(31).isAfter(TODAY)
+                ? LocalDate.of(TODAY.getYear()-1,12,31) : TODAY);
+        var snapshot = ArgumentCaptor.forClass(PositionSyncService.Sync.class);
+        verify(draftStore).saveSync(eq(result.draftId()), eq(USER), eq(PORTFOLIO_ID), snapshot.capture());
+        when(draftStore.find(result.draftId())).thenReturn(Optional.of(
+                new TradeDraftStore.Draft(USER, PORTFOLIO_ID, snapshot.getValue())));
+        saveSucceeds(42L);
+        var confirmed = service.confirm(USER, new TradeConfirmRequest(result.draftId(),
+                List.of(confirmItem("GOOGL", "80", "295.60", row.transDt()))));
+        assertThat(confirmed.savedCount()).isOne();
+        verify(transactionHistoryService).addTransaction(argThat(tx -> tx.memo().contains("계좌 동기화")
+                && tx.qty().compareTo(new BigDecimal("80")) == 0));
+        assertThat(service.captureText(USER, textRequest("GOOGL 72주 보유 평단 250달러")).items()).isEmpty();
+        var sell = service.captureText(USER, textRequest("GOOGL 현재 50주 남았어")).items().getFirst();
+        assertThat(sell.qty()).isEqualByComparingTo("22");
+        assertThat(sell.price()).isNull();
+        assertThat(PositionSyncService.matches("구글 152주 274달러에 매수했어")).isFalse();
+    }
+
+    @Test
+    void syncRejectsStaleDraft() {
+        resolves("GOOGL", "Alphabet A");
+        var sync = new PositionSyncService.Sync("GOOGL", "USD", new BigDecimal("72"), new BigDecimal("250"),
+                new BigDecimal("80"), new BigDecimal("295.60"));
+        when(draftStore.find("sync")).thenReturn(Optional.of(new TradeDraftStore.Draft(USER, PORTFOLIO_ID, sync)));
+        var row = new TradeConfirmRequest.Item(1, "GOOGL", "BUY", TODAY,
+                new BigDecimal("80"), new BigDecimal("295.60"), "USD", null);
+        var result = service.confirm(USER, new TradeConfirmRequest("sync", List.of(row)));
+        assertThat(result.failedCount()).isOne();
+        verify(holdings).lockPortfolio(PORTFOLIO_ID);
+        verifyNoInteractions(transactionHistoryService);
     }
 
     private void aiReturns(String json) {

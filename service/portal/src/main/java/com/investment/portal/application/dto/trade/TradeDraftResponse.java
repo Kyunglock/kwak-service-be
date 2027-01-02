@@ -23,5 +23,5 @@ public record TradeDraftResponse(
         int needsReviewCount,
 
         @Schema(description = "사용자에게 보여줄 안내 문구")
-        String notice
+        String notice, boolean positionSync
 ) {}
