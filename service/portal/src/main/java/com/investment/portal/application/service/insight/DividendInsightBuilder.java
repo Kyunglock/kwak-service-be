@@ -8,7 +8,6 @@ import com.investment.portal.application.dto.stock.DividendMonthRow;
 import com.investment.portal.domain.entity.portfolio.PortfolioItem;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,12 +25,8 @@ import java.util.regex.Pattern;
  * 수치 필드는 항상 서버 계산값이며, LLM JSON은 summary/profileContrast/findings 서술만 반영한다.
  */
 @Slf4j
-@Component
 @RequiredArgsConstructor
 public class DividendInsightBuilder {
-
-    /** FE CurrencyContext.EXCHANGE_RATE와 동일한 고정 환율 — 혼합 통화 합산에만 사용 */
-    static final double USD_KRW = 1500.0;
 
     /** 배당주 판정 기준: 배당수익률 2% 이상 (소액 배당 대형주를 배당주로 치지 않기 위함) */
     static final double DIVIDEND_STOCK_MIN_YIELD = 0.02;
@@ -39,6 +34,7 @@ public class DividendInsightBuilder {
     private static final Pattern SURVEY_CODE = Pattern.compile("성향 코드: ([GV][RS][LT])");
 
     private final ObjectMapper objectMapper;
+    private final double usdKrw;
 
     public static Map<String, Set<Integer>> toMonthsMap(List<DividendMonthRow> rows) {
         Map<String, Set<Integer>> map = new HashMap<>();
@@ -70,6 +66,7 @@ public class DividendInsightBuilder {
                 ? "종목을 추가하면 배당 분석을 제공합니다."
                 : String.format("보유 %d종목 중 %d종목이 배당을 지급하며, 연 예상 배당은 %s입니다.",
                         c.stockCount, c.payerCount, formatAnnual(c)));
+        root.put("usdKrw", usdKrw);
         root.put("annualDividendUsd", round2(c.annualUsd));
         root.put("annualDividendKrw", Math.round(c.annualKrw));
         root.put("portfolioYield", round2(c.portfolioYield));
@@ -79,6 +76,8 @@ public class DividendInsightBuilder {
         for (int v : c.monthlyFlow) flow.add(v);
         ArrayNode amounts = root.putArray("monthlyAmountsKrw");
         for (double v : c.monthlyAmountKrw) amounts.add(Math.round(v));
+        root.set("monthlyNativeUsd", objectMapper.valueToTree(c.monthlyUsd));
+        root.set("monthlyNativeKrw", objectMapper.valueToTree(c.monthlyKrw));
         ArrayNode findings = root.putArray("findings");
         for (String f : buildFindings(c)) findings.add(f);
 
@@ -100,7 +99,7 @@ public class DividendInsightBuilder {
     private record Computed(int stockCount, int payerCount,
                             double annualUsd, double annualKrw,
                             double portfolioYield, double dividendStockWeight,
-                            int[] monthlyFlow, double[] monthlyAmountKrw,
+                            int[] monthlyFlow, double[] monthlyAmountKrw, double[] monthlyUsd, double[] monthlyKrw,
                             String topPayer, int krwNoDivCount) {}
 
     private Computed compute(List<PortfolioItem> items, Map<String, StockInfo> stockMap,
@@ -114,7 +113,7 @@ public class DividendInsightBuilder {
         int payerCount = 0;
         double totalKrw = 0, divStockValueKrw = 0, annualUsd = 0, annualKrw = 0, annualAllKrw = 0;
         int[] monthly = new int[12];
-        double[] monthlyAmt = new double[12];
+        double[] monthlyAmt = new double[12], monthlyUsd = new double[12], monthlyKrw = new double[12];
         String topPayer = null;
         double topPayerKrw = -1;
         int krwNoDivCount = 0;
@@ -125,7 +124,7 @@ public class DividendInsightBuilder {
             if (s == null || s.currentPrice() <= 0) continue;
             stockCount++;
             double qty = e.getValue();
-            double toKrw = "KRW".equals(s.currency()) ? 1.0 : USD_KRW;
+            double toKrw = "KRW".equals(s.currency()) ? 1.0 : usdKrw;
             double valueKrw = s.currentPrice() * qty * toKrw;
             totalKrw += valueKrw;
 
@@ -148,6 +147,8 @@ public class DividendInsightBuilder {
             for (int m : months) {
                 if (m >= 1 && m <= 12) {
                     monthly[m - 1]++;
+                    double[] nativeAmounts = "KRW".equals(s.currency()) ? monthlyKrw : monthlyUsd;
+                    nativeAmounts[m - 1] += annualNative / months.size();
                     monthlyAmt[m - 1] += annualAsKrw / months.size();   // 연 배당을 지급월에 균등 분배(예상치)
                 }
             }
@@ -155,7 +156,7 @@ public class DividendInsightBuilder {
 
         double yield  = totalKrw > 0 ? annualAllKrw / totalKrw * 100.0 : 0.0;
         double weight = totalKrw > 0 ? divStockValueKrw / totalKrw * 100.0 : 0.0;
-        return new Computed(stockCount, payerCount, annualUsd, annualKrw, yield, weight, monthly, monthlyAmt, topPayer, krwNoDivCount);
+        return new Computed(stockCount, payerCount, annualUsd, annualKrw, yield, weight, monthly, monthlyAmt, monthlyUsd, monthlyKrw, topPayer, krwNoDivCount);
     }
 
     private static final String KRW_COVERAGE_CAVEAT = "국내 종목 배당은 집계에서 제외될 수 있습니다.";

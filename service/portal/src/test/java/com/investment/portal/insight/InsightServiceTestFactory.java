@@ -22,7 +22,7 @@ final class InsightServiceTestFactory {
                 mock(com.investment.portal.domain.repository.stock.StockPriceHistoryMapper.class),
                 mock(PortfolioStockInfoProvider.class),
                 mock(com.investment.portal.domain.repository.dividend.DividendHistoryMapper.class),
-                new DividendInsightBuilder(om),
+                mock(ExchangeRateService.class), om,
                 mock(AiGatewayClient.class),
                 new CombinedInsightPromptBuilder(),
                 new CombinedInsightParser(om),
