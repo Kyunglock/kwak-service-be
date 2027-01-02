@@ -113,6 +113,47 @@ class TradeCaptureServiceTest {
         verifyNoInteractions(transactionHistoryService);
     }
 
+    @Test
+    void screenshotSyncUsesOnlyVerifiedDifferencesAndRetainsFailures() throws Exception {
+        var image = new MockMultipartFile("image", "holdings.png", "image/png", new byte[]{1});
+        when(extractionGateway.extractPositions(any())).thenReturn("""
+                {"positions":[
+                {"ticker":"GOOGL","qty":152,"average":274,"currency":"USD"},
+                {"ticker":"AAPL","qty":3,"average":100,"currency":"USD"},
+                {"ticker":"MSFT","qty":5,"average":300,"currency":"USD"},
+                {"ticker":"MSFT","qty":2,"average":300,"currency":"USD"},
+                {"ticker":"NVDA","qty":5,"average":null,"currency":"USD"},
+                {"ticker":"TSLA","qty":8,"average":250,"currency":"USD"},
+                {"ticker":"AMD","name":"알파벳 A","qty":3,"average":230,"currency":"USD"}]}
+                """);
+        when(stockResolver.resolve(any(), anyString())).thenAnswer(inv ->
+                StockResolverFixtures.resolved(inv.getArgument(1), inv.getArgument(1)));
+        var existing = com.investment.portal.domain.entity.portfolio.PortfolioItem.builder()
+                .holdQty(new BigDecimal("72")).buyPrice(new BigDecimal("250")).currency("USD").build();
+        when(holdings.findByPortfolioIdAndStockCd(PORTFOLIO_ID, "GOOGL")).thenReturn(existing);
+        when(holdings.findByPortfolioIdAndStockCd(PORTFOLIO_ID, "TSLA")).thenReturn(existing);
+        var draft = service.capturePositions(USER, PORTFOLIO_ID, image);
+        assertThat(draft.items()).extracting(TradeDraftItem::stockCd).containsExactly("GOOGL", "AAPL", "TSLA");
+        assertThat(draft.items().getFirst().qty()).isEqualByComparingTo("80");
+        assertThat(draft.items().getLast().price()).isNull();
+        assertThat(draft.items().getLast().transType()).isEqualTo("SELL");
+        assertThat(draft.notice()).contains("중복", "NVDA", "7행");
+        verifyNoInteractions(transactionHistoryService);
+        var stored = ArgumentCaptor.forClass(TradeDraftStore.Draft.class);
+        verify(draftStore).store(eq(draft.draftId()), stored.capture());
+        var mapper = new ObjectMapper();
+        var recovered = mapper.readValue(mapper.writeValueAsString(stored.getValue()), TradeDraftStore.Draft.class);
+        when(draftStore.find(draft.draftId())).thenReturn(Optional.of(recovered));
+        saveSucceeds(42L);
+        var result = service.confirm(USER, new TradeConfirmRequest(draft.draftId(), List.of(
+                confirmItem("GOOGL", "80", "295.6", TODAY),
+                new TradeConfirmRequest.Item(2,"AAPL","BUY",TODAY,BigDecimal.ONE,BigDecimal.TEN,"USD",null))));
+        assertThat(result.savedCount()).isOne();
+        assertThat(result.failedCount()).isOne();
+        verify(draftStore, times(2)).store(eq(draft.draftId()), stored.capture());
+        assertThat(stored.getValue().positions()).doesNotContainKey(1).containsKey(2);
+    }
+
     private void aiReturns(String json) {
         when(extractionGateway.extractFromText(anyString())).thenReturn(json);
         when(extractionGateway.extractFromImage(any())).thenReturn(json);

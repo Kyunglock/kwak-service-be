@@ -92,6 +92,13 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
         return buildDraft(userId, portfolioId, parser.parse(content));
     }
 
+    @Override
+    public TradeDraftResponse capturePositions(String userId, Long portfolioId, MultipartFile image) {
+        requireOwnedPortfolio(userId, portfolioId);
+        var content = extractionGateway.extractPositions(toImagePart(image));
+        return positionSync.batch(userId, portfolioId, parser.positions(content));
+    }
+
     /** 추출 전에 남긴다 — AI 호출이 실패한 입력도 기록에 있어야 원인을 되짚을 수 있다. */
     private void recordPrompt(String userId, Long portfolioId, String detail) {
         eventPublisher.publishEvent(ActivityEvent.of(
@@ -212,11 +219,15 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
         List<TradeConfirmResponse.Result> results = new ArrayList<>();
         int saved = 0;
 
+        var remaining = draft.positions() == null ? null : new java.util.HashMap<>(draft.positions());
         for (TradeConfirmRequest.Item item : request.items()) {
             try {
                 if (draft.sync() != null && request.items().size() != 1)
                     throw new IllegalArgumentException("동기화는 한 건씩 저장해 주세요.");
-                results.add(save(portfolioId, item, today, draft.sync()));
+                var sync = remaining == null ? draft.sync() : remaining.get(item.lineNo());
+                if (remaining != null && sync == null) throw new IllegalArgumentException("유효하지 않은 잔고 항목입니다.");
+                results.add(save(portfolioId, item, today, sync));
+                if (remaining != null) remaining.remove(item.lineNo());
                 saved++;
             } catch (Exception e) {
                 // 한 건이 실패해도 나머지는 저장한다 — 10건 중 1건 때문에 전부 다시 입력시키지 않는다
@@ -229,7 +240,11 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
 
         // 모두 실패했다면 초안을 남겨 사용자가 고쳐서 다시 시도할 수 있게 한다
         if (saved > 0) {
-            draftStore.remove(request.draftId());
+            if (remaining != null && saved < results.size() && !remaining.isEmpty()) {
+                draftStore.store(request.draftId(), new TradeDraftStore.Draft(userId, portfolioId, null, remaining));
+            } else {
+                draftStore.remove(request.draftId());
+            }
             eventPublisher.publishEvent(ActivityEvent.of(
                     userId, "TRADE_CAPTURE_CONFIRM", "TRANSACTION", null,
                     "AI 매매기록 " + saved + "건 저장"));

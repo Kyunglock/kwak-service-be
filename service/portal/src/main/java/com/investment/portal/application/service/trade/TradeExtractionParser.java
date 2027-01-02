@@ -38,6 +38,30 @@ public class TradeExtractionParser {
 
     private final ObjectMapper objectMapper;
 
+    record Position(String name, String ticker, BigDecimal qty, BigDecimal average, String currency) {}
+
+    List<Position> positions(String content) {
+        try {
+            var rows = objectMapper.readTree(stripFence(content)).path("positions");
+            if (!rows.isArray() || rows.size() > 50) return List.of();
+            List<Position> result = new ArrayList<>();
+            for (var row : rows) {
+                result.add(new Position(text(row, "name"), text(row, "ticker"),
+                        decimal(row, "qty"), decimal(row, "average"), text(row, "currency")));
+            }
+            return result;
+        } catch (Exception ignored) {
+            // 캡처에서 추출한 원문은 로그에 남기지 않는다.
+            return List.of();
+        }
+    }
+
+    private BigDecimal decimal(JsonNode row, String key) {
+        String value = text(row, key);
+        if (value == null || !value.matches("[0-9]{1,12}(?:[.][0-9]{1,8})?")) return null;
+        return new BigDecimal(value);
+    }
+
     public List<ExtractedTrade> parse(String llmContent) {
         String json = stripFence(llmContent);
         if (json == null || json.isBlank()) {

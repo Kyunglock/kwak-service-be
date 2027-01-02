@@ -61,6 +61,14 @@ public class TradeCaptureController {
         return ResponseUtil.success(draft, draft.notice());
     }
 
+    @Operation(summary = "증권사 잔고 캡처에서 여러 종목의 동기화 초안 생성")
+    @PostMapping(value = "/positions", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> capturePositions(@AuthenticationPrincipal String userId,
+            @RequestParam Long portfolioId, @RequestPart("image") MultipartFile image) {
+        var draft = tradeCaptureService.capturePositions(userId, portfolioId, image);
+        return ResponseUtil.success(draft, draft.notice());
+    }
+
     @Operation(
             summary = "초안 확정 — 거래내역으로 저장",
             description = """

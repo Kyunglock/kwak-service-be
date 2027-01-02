@@ -23,5 +23,11 @@ public record TradeDraftResponse(
         int needsReviewCount,
 
         @Schema(description = "사용자에게 보여줄 안내 문구")
-        String notice, boolean positionSync
-) {}
+        String notice, boolean positionSync,
+        java.util.Map<Integer, String> positionDetails
+) {
+    public TradeDraftResponse(String draftId, Long portfolioId, List<TradeDraftItem> items,
+                              int readyCount, int needsReviewCount, String notice, boolean positionSync) {
+        this(draftId, portfolioId, items, readyCount, needsReviewCount, notice, positionSync, null);
+    }
+}

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.Map;
 
 /**
  * 확정 대기 중인 초안 보관소 (Redis).
@@ -30,7 +31,11 @@ public class TradeDraftStore {
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
 
-    public record Draft(String userId, Long portfolioId, PositionSyncService.Sync sync) {
+    public record Draft(String userId, Long portfolioId, PositionSyncService.Sync sync,
+                        Map<Integer, PositionSyncService.Sync> positions) {
+        public Draft(String userId, Long portfolioId, PositionSyncService.Sync sync) {
+            this(userId, portfolioId, sync, null);
+        }
         public Draft(String userId, Long portfolioId) { this(userId, portfolioId, null); }
     }
 
@@ -39,9 +44,12 @@ public class TradeDraftStore {
     }
 
     public void saveSync(String draftId, String userId, Long portfolioId, PositionSyncService.Sync sync) {
+        store(draftId, new Draft(userId, portfolioId, sync));
+    }
+
+    void store(String draftId, Draft draft) {
         try {
-            String json = objectMapper.writeValueAsString(
-                    new Draft(userId, portfolioId, sync));
+            String json = objectMapper.writeValueAsString(draft);
             redis.opsForValue().set(KEY_PREFIX + draftId, json, TTL);
         } catch (Exception e) {
             throw new IllegalStateException("초안 저장에 실패했습니다", e);
