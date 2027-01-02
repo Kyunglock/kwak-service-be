@@ -10,7 +10,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Getter
-@Builder
+@Builder(toBuilder = true)
 @NoArgsConstructor
 @AllArgsConstructor
 @Schema(description = "포트폴리오 포지션 (종목명·섹터 포함)")
@@ -60,4 +60,10 @@ public class PortfolioPositionDto {
 
     @Schema(description = "종가 기준일", example = "2026-07-07")
     private LocalDate priceDt;
+
+    @Schema(description = "직전 거래일 종가")
+    private BigDecimal priorClose;
+
+    @Schema(description = "직전 거래일")
+    private LocalDate priorDate;
 }

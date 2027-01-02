@@ -155,13 +155,17 @@ class MarketNewsLookupServiceTest {
     }
 
     @Test
-    void 국내_종목은_종목_연결_기사를_찾지_않는다() {
-        when(newsMapper.findByDateAndKeyword(any(), any(), anyList()))
+    void 국내_종목도_종목_연결_기사를_먼저_쓴다() {
+        when(newsMapper.findByDateAndTicker(eq(DATE), any(), eq("005935.KS"), anyInt()))
                 .thenReturn(List.of(MarketNewsRow.builder().title("삼성전자 급락").build()));
 
-        svc().findNewsForDate("005930.KS", "삼성전자", DATE);
+        List<MarketNewsRow> result = svc().findNewsForDate("005935.KS", "삼성전자우", DATE);
 
-        verify(newsMapper, never()).findByDateAndTicker(any(), any(), anyString(), anyInt());
+        assertThat(result).extracting(MarketNewsRow::getTitle).containsExactly("삼성전자 급락");
+        verify(newsMapper).findByDateAndTicker(
+                DATE, LocalDateTime.of(2026, 3, 11, 15, 30), "005935.KS", MarketNewsLookupService.LINKED_NEWS_LIMIT);
+        verify(newsMapper, never()).findByDateAndKeyword(any(), any(), anyList());
+        verifyNoInteractions(collectorGatewayClient);
     }
 
     // ── 공시 ─────────────────────────────────────────────────────────────────────

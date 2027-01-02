@@ -29,7 +29,17 @@
              , pi.portfolio_id   AS portfolioId
              , pi.stock_cd       AS stockCd
              , c.company_name    AS stockNm
-             , c.company_name_ko AS stockNmKo
+             , COALESCE(NULLIF(c.company_name_ko, ''), (
+                   SELECT si.STOCK_NM
+                     FROM tbl_stock_info si
+                    WHERE si.STOCK_CD = SUBSTRING_INDEX(pi.stock_cd, '.', 1)
+                      AND si.USE_YN = 'Y'
+                      AND (pi.stock_cd REGEXP '^[0-9]{6}$'
+                           OR (pi.stock_cd LIKE '%.KS' AND si.EXCHANGE = 'KOSPI')
+                           OR (pi.stock_cd LIKE '%.KQ' AND si.EXCHANGE = 'KOSDAQ')
+                           OR pi.stock_cd LIKE '%.KX')
+                    LIMIT 1
+               )) AS stockNmKo
              , c.sector          AS sector
              , c.sector_ko       AS sectorKo
              , pi.hold_qty       AS holdQty

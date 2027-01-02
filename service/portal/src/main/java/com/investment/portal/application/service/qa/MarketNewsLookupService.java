@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 /**
  * 특정 종목·날짜의 뉴스와 공시를 찾는다.
  *
- * <p>뉴스는 종목 연결 기사(collector 의 Finnhub 수집) → DB 키워드 매칭 → collector
+ * <p>뉴스는 종목 연결 기사(news_article_ticker, 미국·한국) → DB 키워드 매칭 → collector
  * 온디맨드 크롤링 순. 어디서도 못 찾아도 예외를 던지지 않고 빈 목록을 돌려준다 —
  * 뉴스가 없어도 가격 사실 답변은 계속돼야 한다(MarketAnswerPrompt가 이 경우를 처리).
  */
@@ -139,11 +139,17 @@ public class MarketNewsLookupService {
         }
     }
 
-    /** Finnhub 은 미국 종목만 수집하므로 한국 종목은 건너뛴다. */
-    private List<MarketNewsRow> findLinkedNews(String stockCd, LocalDate date) {
-        if (KR_TICKER.matcher(stockCd).matches()) {
+    /** 기간 안의 종목 연결 기사를 최신순으로. */
+    List<MarketNewsRow> recentArticles(String ticker, LocalDate start, LocalDate end) {
+        try {
+            return newsMapper.findRecentByTicker(ticker, start, end, SEARCH_LIMIT);
+        } catch (org.springframework.dao.DataAccessException e) {
+            log.warn("종목 기사 기간 조회 실패 ({})", ticker, e);
             return List.of();
         }
+    }
+
+    private List<MarketNewsRow> findLinkedNews(String stockCd, LocalDate date) {
         try {
             return newsMapper.findByDateAndTicker(date, closeAtKst(stockCd, date), stockCd, LINKED_NEWS_LIMIT);
         } catch (Exception e) {

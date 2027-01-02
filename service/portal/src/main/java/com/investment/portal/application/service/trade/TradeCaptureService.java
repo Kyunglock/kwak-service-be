@@ -20,6 +20,8 @@ public interface TradeCaptureService {
     /** 화면 캡처 이미지에서 매매 기록 초안 생성 (저장하지 않음). */
     TradeDraftResponse captureImage(String userId, Long portfolioId, MultipartFile image);
 
+    TradeDraftResponse capturePositions(String userId, Long portfolioId, MultipartFile image);
+
     /** 사용자가 확인·수정한 초안을 실제 거래내역으로 저장. */
     TradeConfirmResponse confirm(String userId, TradeConfirmRequest request);
 }

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.investment.portal.domain.repository.calendar.MarketCalendarMapper">
+
+    <!-- 컬럼 순서는 레코드 생성자 인자 순서와 같아야 한다 -->
+    <select id="findHolidays" resultType="com.investment.portal.domain.entity.calendar.MarketHoliday">
+        SELECT market, holiday_dt, holiday_name, session_type, open_time, close_time, note, open_at_kst, close_at_kst
+          FROM market_holiday
+         WHERE holiday_dt BETWEEN #{start} AND #{end}
+        <if test="markets != null and !markets.isEmpty()">
+           AND market IN <foreach collection="markets" item="m" open="(" separator="," close=")">#{m}</foreach>
+        </if>
+         ORDER BY holiday_dt, market
+    </select>
+
+    <select id="findEvents" resultType="com.investment.portal.domain.entity.calendar.MarketEvent">
+        SELECT id, market, event_dt, event_time, event_type, title, ref_period, importance, note
+          FROM market_event
+         WHERE event_dt BETWEEN #{start} AND #{end}
+           AND importance &gt;= #{minImportance}
+        <if test="markets != null and !markets.isEmpty()">
+           AND market IN <foreach collection="markets" item="m" open="(" separator="," close=")">#{m}</foreach>
+        </if>
+        <if test="eventTypes != null and !eventTypes.isEmpty()">
+           AND event_type IN <foreach collection="eventTypes" item="t" open="(" separator="," close=")">#{t}</foreach>
+        </if>
+         ORDER BY event_dt, event_time IS NULL, event_time, importance DESC, id
+         LIMIT #{limit}
+    </select>
+
+    <select id="findHoldingMarkets" resultType="string">
+        SELECT DISTINCT CASE WHEN pi.stock_cd REGEXP '^[0-9]{6}(\\.(KS|KQ|KX))?$' THEN 'KR' ELSE 'US' END
+          FROM tbl_portfolio p
+          JOIN tbl_portfolio_item pi ON pi.portfolio_id = p.portfolio_id
+         WHERE p.user_id = #{userId} AND p.portfolio_id = #{portfolioId}
+           AND p.use_yn = 'Y' AND pi.use_yn = 'Y' AND pi.hold_qty &gt; 0
+    </select>
+
+</mapper>

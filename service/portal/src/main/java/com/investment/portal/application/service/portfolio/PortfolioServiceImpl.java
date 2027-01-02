@@ -21,6 +21,7 @@ public class PortfolioServiceImpl implements PortfolioService {
     /** 가입 직후 자동으로 만들어 주는 포트폴리오 이름 */
     static final String DEFAULT_PORTFOLIO_NM = "내 포트폴리오";
 
+    private final DomesticClosingPrices closingPrices;
     private final PortfolioMapper portfolioMapper;
     private final PortfolioItemMapper portfolioItemMapper;
     private final TransactionHistoryService transactionHistoryService;
@@ -129,16 +130,21 @@ public class PortfolioServiceImpl implements PortfolioService {
             return new PortfolioDashboardResponse(portfolios, null, List.of(), List.of());
         }
         Long activeId = portfolios.get(0).portfolioId();
-        List<PortfolioPositionDto> positions = portfolioItemMapper.findWithCompanyByPortfolioId(activeId);
+        List<PortfolioPositionDto> positions = positions(activeId);
         List<TransactionHistoryResponse> transactions = transactionHistoryService.getTransactionsByPortfolioId(activeId);
         return new PortfolioDashboardResponse(portfolios, activeId, positions, transactions);
     }
 
     @Override
     public PortfolioDetailResponse getDetail(Long portfolioId) {
-        List<PortfolioPositionDto> positions = portfolioItemMapper.findWithCompanyByPortfolioId(portfolioId);
+        List<PortfolioPositionDto> positions = positions(portfolioId);
         List<TransactionHistoryResponse> transactions = transactionHistoryService.getTransactionsByPortfolioId(portfolioId);
         return new PortfolioDetailResponse(portfolioId, positions, transactions);
+    }
+
+    private List<PortfolioPositionDto> positions(Long id) {
+        var rows = portfolioItemMapper.findWithCompanyByPortfolioId(id);
+        return rows.isEmpty() ? rows : closingPrices.complete(rows);
     }
 
     private PortfolioResponse toResponse(Portfolio portfolio) {

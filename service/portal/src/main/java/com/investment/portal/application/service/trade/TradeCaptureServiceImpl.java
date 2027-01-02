@@ -55,6 +55,7 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
     private final TradeDraftStore draftStore;
     private final TransactionHistoryService transactionHistoryService;
     private final ApplicationEventPublisher eventPublisher;
+    private final PositionSyncService positionSync;
 
     // ── 초안 생성 ────────────────────────────────────────────────────────────────
 
@@ -62,6 +63,10 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
     public TradeDraftResponse captureText(String userId, TradeCaptureTextRequest request) {
         requireOwnedPortfolio(userId, request.portfolioId());
         recordPrompt(userId, request.portfolioId(), request.text());
+
+        if (PositionSyncService.matches(request.text())) {
+            return positionSync.preview(userId, request.portfolioId(), request.text(), LocalDate.now(KST));
+        }
 
         // "삼성전자 5주 71,000원에 매도했어" 같은 단순 문장은 규칙으로 즉시 읽는다.
         // LLM 은 규칙이 확신하지 못하는 문장(여러 건, 총액 표기, 모르는 종목 등)만 맡는다.
@@ -85,6 +90,13 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
         String content = extractionGateway.extractFromImage(toImagePart(image));
 
         return buildDraft(userId, portfolioId, parser.parse(content));
+    }
+
+    @Override
+    public TradeDraftResponse capturePositions(String userId, Long portfolioId, MultipartFile image) {
+        requireOwnedPortfolio(userId, portfolioId);
+        var content = extractionGateway.extractPositions(toImagePart(image));
+        return positionSync.batch(userId, portfolioId, parser.positions(content));
     }
 
     /** 추출 전에 남긴다 — AI 호출이 실패한 입력도 기록에 있어야 원인을 되짚을 수 있다. */
@@ -114,7 +126,7 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
 
         return new TradeDraftResponse(
                 draftId, portfolioId, items, readyCount, needsReviewCount,
-                notice(items.size(), readyCount, needsReviewCount));
+                notice(items.size(), readyCount, needsReviewCount), false);
     }
 
     private TradeDraftItem toDraftItem(int lineNo, ExtractedTrade trade, LocalDate today) {
@@ -207,9 +219,15 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
         List<TradeConfirmResponse.Result> results = new ArrayList<>();
         int saved = 0;
 
+        var remaining = draft.positions() == null ? null : new java.util.HashMap<>(draft.positions());
         for (TradeConfirmRequest.Item item : request.items()) {
             try {
-                results.add(save(portfolioId, item, today));
+                if (draft.sync() != null && request.items().size() != 1)
+                    throw new IllegalArgumentException("동기화는 한 건씩 저장해 주세요.");
+                var sync = remaining == null ? draft.sync() : remaining.get(item.lineNo());
+                if (remaining != null && sync == null) throw new IllegalArgumentException("유효하지 않은 잔고 항목입니다.");
+                results.add(save(portfolioId, item, today, sync));
+                if (remaining != null) remaining.remove(item.lineNo());
                 saved++;
             } catch (Exception e) {
                 // 한 건이 실패해도 나머지는 저장한다 — 10건 중 1건 때문에 전부 다시 입력시키지 않는다
@@ -222,7 +240,11 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
 
         // 모두 실패했다면 초안을 남겨 사용자가 고쳐서 다시 시도할 수 있게 한다
         if (saved > 0) {
-            draftStore.remove(request.draftId());
+            if (remaining != null && saved < results.size() && !remaining.isEmpty()) {
+                draftStore.store(request.draftId(), new TradeDraftStore.Draft(userId, portfolioId, null, remaining));
+            } else {
+                draftStore.remove(request.draftId());
+            }
             eventPublisher.publishEvent(ActivityEvent.of(
                     userId, "TRADE_CAPTURE_CONFIRM", "TRANSACTION", null,
                     "AI 매매기록 " + saved + "건 저장"));
@@ -238,7 +260,7 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
      * 확정 시점에 모든 값을 서버에서 다시 검증한다.
      * 초안 응답을 그대로 돌려받는 구조라 클라이언트가 보낸 값을 신뢰할 수 없다.
      */
-    private TradeConfirmResponse.Result save(Long portfolioId, TradeConfirmRequest.Item item, LocalDate today) {
+    private TradeConfirmResponse.Result save(Long portfolioId, TradeConfirmRequest.Item item, LocalDate today, PositionSyncService.Sync sync) {
         String stockCd = stockResolver.resolve(null, item.stockCd()).stockCd();
         if (stockCd == null) {
             throw new IllegalArgumentException("등록되지 않은 종목입니다: " + item.stockCd());
@@ -261,11 +283,13 @@ public class TradeCaptureServiceImpl implements TradeCaptureService {
 
         String currency = item.currency() != null ? item.currency() : defaultCurrency(stockCd);
 
-        TransactionHistoryResponse response = transactionHistoryService.addTransaction(
-                new TransactionHistoryAddRequest(
+        var transaction = new TransactionHistoryAddRequest(
                         portfolioId, stockCd, transType, item.transDt(),
                         item.qty(), item.price(), null, null, currency,
-                        item.memo() != null ? item.memo() : "AI 기록"));
+                        sync != null ? (sync.estimatedPrice() == null ? "계좌 동기화" : "계좌 동기화 · 추정 매수 단가")
+                                : item.memo() != null ? item.memo() : "AI 기록");
+        TransactionHistoryResponse response = sync == null ? transactionHistoryService.addTransaction(transaction)
+                : positionSync.save(transaction, sync);
 
         return new TradeConfirmResponse.Result(
                 item.lineNo(), stockCd, true, response.transId(), null);
