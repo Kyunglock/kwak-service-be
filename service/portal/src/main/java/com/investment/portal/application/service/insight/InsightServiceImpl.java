@@ -38,7 +38,8 @@ public class InsightServiceImpl implements InsightService {
     private final StockPriceHistoryMapper   stockPriceHistoryMapper;
     private final PortfolioStockInfoProvider stockInfoProvider;
     private final DividendHistoryMapper      dividendHistoryMapper;
-    private final DividendInsightBuilder     dividendInsightBuilder;
+    private final ExchangeRateService        exchangeRates;
+    private final ObjectMapper               objectMapper;
     private final AiGatewayClient           aiGatewayClient;
     private final CombinedInsightPromptBuilder promptBuilder;
     private final CombinedInsightParser     combinedParser;
@@ -99,7 +100,11 @@ public class InsightServiceImpl implements InsightService {
         Map<String, Set<Integer>> divMonths = tickers.isEmpty() ? Map.of()
                 : DividendInsightBuilder.toMonthsMap(
                         dividendHistoryMapper.findDividendMonthsByStockCodes(tickers));
-        String dividendBlock = dividendInsightBuilder.promptBlock(allItems, stockMap, divMonths);
+        var dividendBuilder = exchangeRates.latest()
+                .map(quote -> new DividendInsightBuilder(objectMapper, quote.rate()));
+        String dividendBlock = dividendBuilder
+                .map(builder -> builder.promptBlock(allItems, stockMap, divMonths))
+                .orElse("환율 미수집으로 배당 분석 보류");
         String surveyBlock = surveyBlock(userId);
 
         // ── 통합 LLM 1회 호출 ──
@@ -118,20 +123,22 @@ public class InsightServiceImpl implements InsightService {
         String profileFitContent = (combined != null && combined.profileFitJson() != null)
                 ? combined.profileFitJson()
                 : buildProfileFitFallback(userId, allItems, stockMap);
-        String dividendContent = dividendInsightBuilder.buildContent(
+        String dividendContent = dividendBuilder.map(builder -> builder.buildContent(
                 allItems, stockMap, divMonths, surveyBlock,
-                combined != null ? combined.dividendJson() : null);
+                combined != null ? combined.dividendJson() : null)).orElse(null);
 
-        List<InsightResult> items = List.of(
+        List<InsightResult> items = new java.util.ArrayList<>(List.of(
                 buildKeyFindings(userId),
                 buildInvestmentStyle(userId, allItems, stockMap),
                 buildItem(userId, "RISK_ASSESSMENT", riskContent),
                 buildItem(userId, "PORTFOLIO_ALIGNMENT", alignContent),
                 buildItem(userId, "INVESTMENT_RECOMMENDATION", recoContent),
                 buildStockMbti(userId),
-                buildItem(userId, "PROFILE_FIT", profileFitContent),
-                buildItem(userId, "DIVIDEND_INSIGHT", dividendContent)
-        );
+                buildItem(userId, "PROFILE_FIT", profileFitContent)
+        ));
+        if (dividendContent != null) {
+            items.add(buildItem(userId, "DIVIDEND_INSIGHT", dividendContent));
+        }
         items.forEach(item -> {
             insightResultMapper.upsert(item);
             log.info("[Insight] upsert 완료 - userId: {}, type: {}", userId, item.getResultTypeCd());

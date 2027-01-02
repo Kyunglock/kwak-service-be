@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DividendInsightBuilderTest {
 
     private final ObjectMapper om = new ObjectMapper();
-    private final DividendInsightBuilder builder = new DividendInsightBuilder(om);
+    private final DividendInsightBuilder builder = new DividendInsightBuilder(om, 1500.0);
 
     private static PortfolioItem item(String cd, double qty) {
         return PortfolioItem.builder().stockCd(cd).holdQty(BigDecimal.valueOf(qty)).build();
@@ -27,6 +27,18 @@ class DividendInsightBuilderTest {
     /** yield 인자는 소수(0.02 = 2%) — StockInfo.dividendYield 규약과 동일 */
     private static StockInfo stock(String cd, double price, double yield, String currency) {
         return new StockInfo(cd, cd, "Tech", "", price, 0.0, 0L, 0.0, yield, price * 0.8, price * 1.2, currency);
+    }
+
+    @Test
+    void appliesInjectedRateAndPreservesNativeMonthlyAmounts() throws Exception {
+        var result = new DividendInsightBuilder(om, 1372.5).buildContent(
+                List.of(item("KO", 10), item("KR", 2)),
+                Map.of("KO", stock("KO", 80, 0.025, "USD"), "KR", stock("KR", 10000, 0.03, "KRW")),
+                Map.of("KO", Set.of(1), "KR", Set.of(1)), "", null);
+        JsonNode json = om.readTree(result);
+        assertThat(json.at("/monthlyNativeUsd/0").asDouble()).isEqualTo(20);
+        assertThat(json.at("/monthlyNativeKrw/0").asDouble()).isEqualTo(600);
+        assertThat(json.at("/monthlyAmountsKrw/0").asDouble()).isEqualTo(28050);
     }
 
     @Test
