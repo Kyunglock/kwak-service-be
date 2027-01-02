@@ -108,6 +108,20 @@ public class ConversationController {
         return changed == 0 ? ResponseUtil.notFound("답변을 찾지 못했습니다.") : ResponseUtil.success(vote);
     }
 
+    @GetMapping("/popular")
+    public ResponseEntity<?> popular() throws IOException {
+        return ResponseUtil.success(withSchema(() -> db.queryForList("""
+                SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.intent')) AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin AS topic
+                FROM tbl_assistant_turn
+                WHERE created_at >= CURRENT_TIMESTAMP - INTERVAL 30 DAY
+                  AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.failed')) = 'false'
+                GROUP BY topic
+                HAVING topic IN ('daily','profit','habits','hold','SPY','QQQ','STOCK_NEWS','DIVIDEND_SUMMARY')
+                   AND COUNT(DISTINCT owner_id) >= 3
+                ORDER BY COUNT(DISTINCT owner_id) DESC, topic
+                """, String.class)));
+    }
+
     @GetMapping("/rules")
     public ResponseEntity<?> rules(@AuthenticationPrincipal String userId) throws IOException {
         return ResponseUtil.success(withSchema(() -> ReviewedQuestions.list(db, userId)));
