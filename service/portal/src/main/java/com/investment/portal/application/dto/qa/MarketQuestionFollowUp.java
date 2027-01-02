@@ -12,7 +12,7 @@ import jakarta.validation.constraints.Size;
 @Schema(description = "되묻기 문맥. 응답에 오면 다음 질문 요청에 그대로 돌려보낸다")
 public record MarketQuestionFollowUp(
 
-        @Schema(description = "무엇을 묻고 있는지: DATE | STOCK | PERIOD (요청에서는 무시)", example = "DATE")
+        @Schema(description = "무엇을 묻고 있는지: DATE | STOCK | PERIOD | STOCK_CONFIRM", example = "DATE")
         @Size(max = 20)
         String awaiting,
 
@@ -26,9 +26,19 @@ public record MarketQuestionFollowUp(
 
         @Schema(description = "앞 질문의 기간·날짜 표현", example = "요즘")
         @Size(max = 100)
-        String periodHint
+        String periodHint,
+
+        @Schema(description = "STOCK_CONFIRM 일 때 맞는지 물어본 종목 코드", example = "AAPL")
+        @Size(max = 20)
+        String candidateStockCd
 ) {
     public static final String AWAITING_DATE = "DATE";
     public static final String AWAITING_STOCK = "STOCK";
     public static final String AWAITING_PERIOD = "PERIOD";
+    /** "애플사는 애플(AAPL)을 말씀하시나요?" — 맞다고 답하면 별칭으로 저장한다 */
+    public static final String AWAITING_STOCK_CONFIRM = "STOCK_CONFIRM";
+
+    public MarketQuestionFollowUp(String awaiting, String questionType, String stockName, String periodHint) {
+        this(awaiting, questionType, stockName, periodHint, null);
+    }
 }

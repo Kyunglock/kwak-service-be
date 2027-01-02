@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.investment.portal.domain.repository.stock.StockAliasMapper">
+
+    <select id="findStockCd" resultType="string">
+        SELECT stock_cd
+          FROM tbl_stock_alias
+         WHERE owner_id = #{ownerId}
+           AND alias = #{alias}
+    </select>
+
+    <!-- 같은 별칭을 다시 확인하면 마지막에 확인한 종목으로 바꾼다 -->
+    <insert id="upsert">
+        INSERT INTO tbl_stock_alias (owner_id, alias, stock_cd, source)
+        VALUES (#{ownerId}, #{alias}, #{stockCd}, #{source})
+        ON DUPLICATE KEY UPDATE stock_cd = VALUES(stock_cd), source = VALUES(source)
+    </insert>
+</mapper>
