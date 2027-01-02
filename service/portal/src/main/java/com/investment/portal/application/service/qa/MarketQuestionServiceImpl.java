@@ -98,6 +98,10 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             + "(?:어때|어땠어|어땟어|어떤가)요?[?？!.]*$");
 
     // 날짜와 종목이 명시된 단순 뉴스 요청은 분류 AI를 거치지 않는다.
+    private static final Pattern RECENT_NEWS = Pattern.compile(
+            "^([가-힣A-Za-z0-9.&-]+(?:\\s+[가-힣A-Za-z0-9.&-]+)*?)(?:의|은|는)?\\s*(?:최근|최신)\\s*"
+            + "(?:뉴스|소식|이슈)(?:\\s*(?:좀|요약|정리|해|알려|보여|줘|주세요|요))*[?？!.]*$");
+
     private static final Pattern SIMPLE_NEWS = Pattern.compile(
             "^(?:(어제|오늘|그제)\\s*)?([가-힣A-Za-z0-9.-]+?)(?:의|은|는)?\\s*(어제|오늘|그제)?\\s*"
             + "(?:뉴스|소식|무슨\\s*일)(?:\\s*(?:좀|요약|해|알려|보여|줘|주세요|있었어|있어|야|는|가|요))*[?？!.]*$");
@@ -235,6 +239,12 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
         if (request.followUp() == null && related.matches()) {
             return execute(new ExtractedQuestionIntent("STOCK_NEWS", related.group(1),
                     "최근 " + related.group(2) + "일"), question, false, null, request.wantsDetails());
+        }
+        var recent = RECENT_NEWS.matcher(question);
+        if (request.followUp() == null && recent.matches()
+                && !recent.group(1).matches(".*(보유|내 종목|포트폴리오|미장|증시).*")) {
+            return execute(new ExtractedQuestionIntent("STOCK_NEWS", recent.group(1), "최근"),
+                    question, false, null, request.wantsDetails());
         }
         var simple = GOOGLE_STATUS.matcher(question);
         boolean matched = simple.matches() || simple.usePattern(SIMPLE_NEWS).matches();
@@ -428,6 +438,11 @@ public class MarketQuestionServiceImpl implements MarketQuestionService {
             return narrateNews(QuestionType.STOCK_NEWS, stockNm, userMessage, hitSources(hits), command, detailed);
         }
 
+        var articles = marketNewsLookupService.recentArticles(stockCd, range.start(), range.end());
+        if (!articles.isEmpty()) {
+            String facts = "FACTS:\n" + periodFacts(stockNm, period) + section("NEWS", newsFacts(articles));
+            return narrateNews(QuestionType.STOCK_NEWS, stockNm, facts, sources(articles, List.of()), command, detailed);
+        }
         LocalDate lastDay = range.end();
         List<MarketNewsRow> news = marketNewsLookupService.findNewsForDate(stockCd, stockNm, lastDay);
         List<SecFilingRow> filings = marketNewsLookupService.findFilingsForDate(stockCd, lastDay);

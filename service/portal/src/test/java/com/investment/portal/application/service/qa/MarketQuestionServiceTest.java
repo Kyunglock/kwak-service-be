@@ -704,6 +704,19 @@ class MarketQuestionServiceTest {
     }
 
     @Test
+    void 종목_최근_뉴스는_의도추출_없이_일주일_전체에서_찾는다() {
+        stubApple();
+        stubAnswer("애플 소식입니다.");
+        when(marketNewsLookupService.recentArticles("AAPL", KST_TODAY.minusDays(6), KST_TODAY))
+                .thenReturn(List.of(MarketNewsRow.builder().title("Apple news").source("CNBC").build()));
+
+        var res = service.ask(USER, new MarketQuestionRequest("애플 최근 뉴스 알려줘"));
+
+        assertThat(res.sources()).extracting(MarketQuestionResponse.Source::title).containsExactly("Apple news");
+        verify(marketNewsLookupService, never()).findNewsForDate(any(), any(), any());
+    }
+
+    @Test
     void 최근_소식_검색이_비면_기간_마지막_날_기사로_대신한다() {
         stubIntent("STOCK_NEWS", "애플", "이번 주");
         stubAnswer("오늘 애플은 이런 소식이 있었어요.");

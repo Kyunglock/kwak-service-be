@@ -55,6 +55,11 @@ public interface NewsMapper {
      * <p>종목명 LIKE 보다 정확하다 — 제목에 회사 이름이 없는 기사도 잡히고, 이름이 겹치는
      * 다른 회사 기사는 빠진다.
      */
+    List<MarketNewsRow> findRecentByTicker(@Param("ticker") String ticker,
+                                           @Param("start") LocalDate start,
+                                           @Param("end") LocalDate end,
+                                           @Param("limit") int limit);
+
     List<MarketNewsRow> findByDateAndTicker(@Param("date") LocalDate date,
                                             @Param("closeAt") LocalDateTime closeAt,
                                             @Param("ticker") String ticker,

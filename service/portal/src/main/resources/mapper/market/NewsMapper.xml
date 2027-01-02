@@ -89,6 +89,16 @@
          LIMIT #{limit}
     </select>
 
+    <select id="findRecentByTicker" resultType="com.investment.portal.application.dto.qa.MarketNewsRow">
+        SELECT a.id, a.title, LEFT(a.content, 2200) AS content, a.source, a.url, a.published_at
+          FROM news_article_ticker t JOIN news_article a ON a.id = t.article_id
+         WHERE t.ticker = #{ticker}
+           AND a.published_at >= #{start}
+           AND a.published_at &lt; DATE_ADD(#{end}, INTERVAL 1 DAY)
+         ORDER BY a.published_at DESC, a.id DESC
+         LIMIT #{limit}
+    </select>
+
     <select id="findArticleBodies" resultType="com.investment.portal.application.dto.qa.MarketNewsRow">
         SELECT id, title, LEFT(content, 2200) AS content, source, url, published_at
           FROM news_article

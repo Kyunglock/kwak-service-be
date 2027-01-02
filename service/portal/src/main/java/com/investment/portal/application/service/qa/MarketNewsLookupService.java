@@ -140,6 +140,15 @@ public class MarketNewsLookupService {
     }
 
     /** Finnhub 은 미국 종목만 수집하므로 한국 종목은 건너뛴다. */
+    List<MarketNewsRow> recentArticles(String ticker, LocalDate start, LocalDate end) {
+        try {
+            return newsMapper.findRecentByTicker(ticker, start, end, SEARCH_LIMIT);
+        } catch (org.springframework.dao.DataAccessException e) {
+            log.warn("종목 기사 기간 조회 실패 ({})", ticker, e);
+            return List.of();
+        }
+    }
+
     private List<MarketNewsRow> findLinkedNews(String stockCd, LocalDate date) {
         if (KR_TICKER.matcher(stockCd).matches()) {
             return List.of();
